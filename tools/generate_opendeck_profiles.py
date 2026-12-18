@@ -113,7 +113,7 @@ def make_starterpack_switch_instance(
     target_profile: str,
     label: str,
 ) -> dict[str, Any]:
-    icon = f"plugins/{STARTERPACK_PLUGIN_FOLDER}/icons/switchProfile.svg"
+    icon = f"plugins/{STARTERPACK_PLUGIN_FOLDER}/icons/switchProfile.png"
     state = make_action_state(image=icon, text=label, show=True)
     action = {
         "name": "Switch Profile",

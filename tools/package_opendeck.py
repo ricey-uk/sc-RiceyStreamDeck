@@ -38,6 +38,12 @@ def build_opendeck_manifest(upstream_manifest: dict[str, Any]) -> dict[str, Any]
 
     actions = list(manifest.get("Actions") or [])
     if not any(isinstance(a, dict) and a.get("UUID") == AUTO_SLOT_UUID for a in actions):
+        # Declare 5 states + DisableAutomaticStates so StateToggle (states 0..4) never hits
+        # OpenDeck's state index bounds check when hot-swapped into an Auto Page Slot.
+        auto_states = [
+            {"Image": "imgs/key/page-nav-0", "Name": name, "ShowTitle": False}
+            for name in ("Default", "Off", "On", "Deploying", "Retracting")
+        ]
         actions.append(
             {
                 "UUID": AUTO_SLOT_UUID,
@@ -49,13 +55,8 @@ def build_opendeck_manifest(upstream_manifest: dict[str, Any]) -> dict[str, Any]
                 "Icon": "imgs/actions/page-nav",
                 "Controllers": ["Keypad"],
                 "SupportedInMultiActions": False,
-                "States": [
-                    {
-                        "Image": "imgs/key/page-nav-0",
-                        "Name": "Default",
-                        "ShowTitle": False,
-                    }
-                ],
+                "DisableAutomaticStates": True,
+                "States": auto_states,
             }
         )
     manifest["Actions"] = actions

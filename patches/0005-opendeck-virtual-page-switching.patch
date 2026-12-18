@@ -26,7 +26,7 @@ index 181ffe6..0875cad 100644
  sc-telemetry-mock.workspace = true
  # `test-util` is what lets the tick, the 5 s staleness timer and the emit-rate valve be tested on a
 diff --git a/crates/sc-streamdeck/src/deck.rs b/crates/sc-streamdeck/src/deck.rs
-index 9a2dbd4..a492da8 100644
+index 9a2dbd4..e9f3a02 100644
 --- a/crates/sc-streamdeck/src/deck.rs
 +++ b/crates/sc-streamdeck/src/deck.rs
 @@ -35,6 +35,7 @@ use crate::profiles::{Decision, InstallQueue, PlacedPage, ProfileSupervisor};
@@ -75,7 +75,7 @@ index 9a2dbd4..a492da8 100644
          for warning in decision.warnings {
              self.deck.logger().warn(warning);
          }
-@@ -458,7 +463,31 @@ impl Plugin {
+@@ -458,7 +463,40 @@ impl Plugin {
          }
      }
  
@@ -93,6 +93,7 @@ index 9a2dbd4..a492da8 100644
 +                self.on_will_disappear(context);
 +            }
 +            for (context, spec, coords) in updates {
++                self.deck.set_state(&context, 0);
 +                if let Some(spec) = spec {
 +                    self.on_will_appear(&spec.action_uuid, &context, &switch.device, spec.settings);
 +                    self.tick.note_appear(&context, Some(coords));
@@ -105,10 +106,18 @@ index 9a2dbd4..a492da8 100644
 +            self.tick.set_pages(self.profiles.page_views());
 +            return;
 +        }
++        if self.args.plugin_uuid.ends_with(".sdPlugin") {
++            self.deck.logger().info(format!(
++                "auto-switch wanted `{}` page {}, but OpenDeck only supports automatic page \
++                 switching on the SC-RiceyStreamDeck/Auto profile",
++                switch.profile, switch.page
++            ));
++            return;
++        }
          self.deck.logger().debug(|| {
              format!(
                  "switching deck {} to profile `{}`, page {}",
-@@ -563,29 +592,83 @@ impl Plugin {
+@@ -563,29 +601,88 @@ impl Plugin {
  
          match event {
              Inbound::WillAppear(appear) => {
@@ -137,6 +146,11 @@ index 9a2dbd4..a492da8 100644
 +                    (appear.payload.controller != Some(sd_protocol::Controller::Encoder))
 +                        .then_some(coords);
 +                if VirtualDeck::is_auto_slot(&appear.action) {
++                    if !self.virtual_deck.has_device(&appear.device) {
++                        if let Some(page) = self.profiles.resolved_page(&appear.device) {
++                            self.virtual_deck.set_active_page(&appear.device, page);
++                        }
++                    }
 +                    if let Some(spec) = self.virtual_deck.bind(
 +                        &appear.context,
 +                        &appear.device,
@@ -209,7 +223,7 @@ index 9a2dbd4..a492da8 100644
                      key.settings = update.payload.settings;
                  }
              }
-@@ -805,6 +888,7 @@ impl Plugin {
+@@ -805,6 +902,7 @@ impl Plugin {
      }
  
      fn on_device_connect(&mut self, device: &str, info: &DeviceInfo) {
@@ -217,7 +231,7 @@ index 9a2dbd4..a492da8 100644
          if !self.profiles.attach(device, info.device_type) {
              return;
          }
-@@ -824,6 +908,7 @@ impl Plugin {
+@@ -824,6 +922,7 @@ impl Plugin {
      }
  
      fn on_device_disconnect(&mut self, device: &str) {
@@ -234,12 +248,33 @@ index d11b222..9d6aa34 100644
  pub mod switching;
  pub mod tick;
 +pub mod virtual_deck;
+diff --git a/crates/sc-streamdeck/src/profiles.rs b/crates/sc-streamdeck/src/profiles.rs
+index b05468c..250df20 100644
+--- a/crates/sc-streamdeck/src/profiles.rs
++++ b/crates/sc-streamdeck/src/profiles.rs
+@@ -295,6 +295,16 @@ impl ProfileSupervisor {
+         profile_of(self.profiles, device_type).is_some()
+     }
+ 
++    /// The page currently resolved by auto-switch rules for `device`, if any.
++    #[must_use]
++    pub fn resolved_page(&self, device: &str) -> Option<u8> {
++        let deck = self.decks.get(device)?;
++        match deck.resolved {
++            Some(Some((_, page))) => Some(page),
++            _ => None,
++        }
++    }
++
+     pub fn set_installed(&mut self, ids: BTreeSet<String>) {
+         self.installed = ids;
+     }
 diff --git a/crates/sc-streamdeck/src/virtual_deck.rs b/crates/sc-streamdeck/src/virtual_deck.rs
 new file mode 100644
-index 0000000..eb5816c
+index 0000000..18806ae
 --- /dev/null
 +++ b/crates/sc-streamdeck/src/virtual_deck.rs
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,330 @@
 +//! Virtual multi-page deck multiplexer for hosts without plugin-initiated `switchToProfile`
 +//! (such as OpenDeck).
 +//!
@@ -313,6 +348,10 @@ index 0000000..eb5816c
 +    #[must_use]
 +    pub fn has_device(&self, device: &str) -> bool {
 +        self.slots.values().any(|slot| slot.device == device)
++    }
++
++    pub fn set_active_page(&mut self, device: &str, page: u8) {
++        self.active_page.insert(device.to_owned(), page);
 +    }
 +
 +    #[must_use]
