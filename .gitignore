@@ -1,0 +1,12 @@
+# Upstream cig-oss/sc-stardeck-plugin checkout (fetched & patched at build time by ./build.sh)
+upstream/
+
+# Staged binary & generated asset bundle (recreated by ./build.sh)
+streamcontroller/uk_ricey_SCRiceyStreamDeck/bin/
+streamcontroller/uk_ricey_SCRiceyStreamDeck/bundle/
+streamcontroller/pages/*.json
+
+# Python caches
+**/__pycache__/
+*.pyc
+*.pyo

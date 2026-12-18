@@ -1,0 +1,384 @@
+diff --git a/crates/sc-streamdeck/src/keys/flight.rs b/crates/sc-streamdeck/src/keys/flight.rs
+index e154a4b..9b30c93 100644
+--- a/crates/sc-streamdeck/src/keys/flight.rs
++++ b/crates/sc-streamdeck/src/keys/flight.rs
+@@ -395,7 +395,7 @@ impl Pen<'_> {
+             FontFace::Condensed,
+             x,
+             baseline,
+-            Slot::new(RIGHT - LEFT - 8.0, 15.0, 9.0),
++            Slot::new(RIGHT - LEFT - 8.0, 20.0, 14.0),
+             color,
+             anchor,
+             text,
+@@ -957,7 +957,7 @@ impl Pen<'_> {
+             FontFace::Condensed,
+             LEFT + 4.0,
+             112.0,
+-            Slot::new(column - LEFT - 12.0, 15.0, 9.0),
++            Slot::new(column - LEFT - 12.0, 19.0, 14.0),
+             quiet(&theme),
+             Anchor::Start,
+             &ground_text,
+diff --git a/crates/sc-streamdeck/src/keys/master_mode.rs b/crates/sc-streamdeck/src/keys/master_mode.rs
+index ce4cc09..3100e95 100644
+--- a/crates/sc-streamdeck/src/keys/master_mode.rs
++++ b/crates/sc-streamdeck/src/keys/master_mode.rs
+@@ -285,7 +285,11 @@ fn drawing(
+         mode.short()
+     };
+     let word = fit::fit_in(word, Slot::new(WIDTH, 40.0, 16.0), style.font, false);
+-    let baseline = if style.strip { 77.0 } else { 90.0 };
++    let baseline = if style.strip {
++        if spooling { 73.0 } else { 77.0 }
++    } else {
++        90.0
++    };
+     svg.text_in(
+         72.0,
+         baseline,
+@@ -301,8 +305,8 @@ fn drawing(
+     if spooling {
+         svg.text(
+             72.0,
+-            baseline + 17.0,
+-            13.0,
++            baseline + 19.0,
++            18.0,
+             lit,
+             Anchor::Middle,
+             "SPOOLING",
+diff --git a/crates/sc-streamdeck/src/keys/mission.rs b/crates/sc-streamdeck/src/keys/mission.rs
+index 6940991..5342a6e 100644
+--- a/crates/sc-streamdeck/src/keys/mission.rs
++++ b/crates/sc-streamdeck/src/keys/mission.rs
+@@ -731,7 +731,7 @@ fn header(
+     let baseline = room.baseline;
+     room.header(svg, |svg| {
+         let start = right.map_or(HEAD_RIGHT, |(text, color)| {
+-            let fitted = fit::fit_in(text, Slot::new(48.0, 18.0, 11.0), style.font, false);
++            let fitted = fit::fit_in(text, Slot::new(58.0, 25.0, 18.0), style.font, false);
+             svg.text_in(
+                 HEAD_RIGHT,
+                 baseline,
+@@ -775,7 +775,7 @@ fn small(svg: &mut Svg, font: FontFace, baseline: f32, color: Rgb, text: &str) {
+         font,
+         MID,
+         baseline,
+-        Slot::new(RIGHT - LEFT - 8.0, 12.0, 8.0),
++        Slot::new(RIGHT - LEFT - 6.0, 22.0, 16.0),
+         color,
+         Anchor::Middle,
+         text,
+@@ -916,7 +916,7 @@ fn drawing(style: &MissionStyle, face: &Face, view: &MissionView, step: u64) ->
+                 font,
+                 MID,
+                 84.0,
+-                Slot::new(RIGHT - LEFT - 16.0, 16.0, 10.0),
++                Slot::new(RIGHT - LEFT - 12.0, 20.0, 14.0),
+                 soft,
+                 Anchor::Middle,
+                 "NO CONTRACT",
+@@ -1008,7 +1008,7 @@ fn drawing(style: &MissionStyle, face: &Face, view: &MissionView, step: u64) ->
+             let (word, color) = if critical {
+                 ("HURRY", theme.get(Role::Danger))
+             } else {
+-                ("TIME LEFT", sunk(&theme, style.label_color, 0.8))
++                ("TIME LEFT", style.label_color.mix(Rgb(0xff, 0xff, 0xff), 0.35))
+             };
+             header(
+                 &mut svg,
+@@ -1027,14 +1027,14 @@ fn drawing(style: &MissionStyle, face: &Face, view: &MissionView, step: u64) ->
+             } else {
+                 theme.get(Role::Value)
+             };
+-            big(&mut svg, font, 80.0, digits, &countdown(left));
+-            small(&mut svg, font, 97.0, color, word);
++            big(&mut svg, font, 75.0, digits, &countdown(left));
++            small(&mut svg, font, 100.0, color, word);
+             if contract.total > 0 {
+                 lozenges(
+                     &mut svg,
+                     24.0,
+                     120.0,
+-                    112.0,
++                    119.0,
+                     12.0,
+                     contract.done,
+                     contract.total,
+diff --git a/crates/sc-streamdeck/src/keys/page_nav.rs b/crates/sc-streamdeck/src/keys/page_nav.rs
+index 1c0d031..8e7bd77 100644
+--- a/crates/sc-streamdeck/src/keys/page_nav.rs
++++ b/crates/sc-streamdeck/src/keys/page_nav.rs
+@@ -361,15 +361,15 @@ fn draw(
+                 .names
+                 .get(usize::from(view.current))
+                 .map_or_else(String::new, |name| name.to_uppercase());
+-            let fitted = fit(&name, Slot::new(80.0, 13.0, 9.0));
++            let fitted = fit(&name, Slot::new(112.0, 24.0, 17.0));
+             let width = crate::render::font::width(&fitted.text, fitted.size);
+             svg.raw(&format!(
+-                r#"<circle cx="{}" cy="16" r="4" fill="none" stroke="{ink}" stroke-width="1.5"/>"#,
+-                n(128.0 - width - 8.0)
++                r#"<circle cx="{}" cy="19" r="5" fill="none" stroke="{ink}" stroke-width="2.2"/>"#,
++                n(131.0 - width - 10.0)
+             ));
+             svg.text(
+-                128.0,
+-                21.0,
++                131.0,
++                27.0,
+                 fitted.size,
+                 ink,
+                 Anchor::End,
+diff --git a/crates/sc-streamdeck/src/keys/pilot.rs b/crates/sc-streamdeck/src/keys/pilot.rs
+index 277909f..cc57246 100644
+--- a/crates/sc-streamdeck/src/keys/pilot.rs
++++ b/crates/sc-streamdeck/src/keys/pilot.rs
+@@ -461,7 +461,7 @@ fn word(svg: &mut Svg, font: FontFace, baseline: f32, color: Rgb, text: &str) {
+         font,
+         MID,
+         baseline,
+-        Slot::new(RIGHT - LEFT - 8.0, 20.0, 11.0),
++        Slot::new(RIGHT - LEFT - 6.0, 26.0, 18.0),
+         color,
+         Anchor::Middle,
+         text,
+@@ -470,13 +470,13 @@ fn word(svg: &mut Svg, font: FontFace, baseline: f32, color: Rgb, text: &str) {
+ 
+ fn badge(svg: &mut Svg, style: &PilotStyle, baseline: f32) {
+     let theme = Theme::current();
+-    let (top, height) = (baseline - 15.0, 20.0);
++    let (top, height) = (baseline - 18.5, 24.0);
+     svg.rect(
+-        LEFT + 6.0,
++        LEFT + 4.0,
+         top,
+-        RIGHT - LEFT - 12.0,
++        RIGHT - LEFT - 8.0,
+         height,
+-        3.0,
++        4.0,
+         &style.color.to_string(),
+         1.0,
+     );
+@@ -485,7 +485,7 @@ fn badge(svg: &mut Svg, style: &PilotStyle, baseline: f32) {
+         style.font,
+         MID,
+         baseline,
+-        Slot::new(RIGHT - LEFT - 20.0, 16.0, 10.0),
++        Slot::new(RIGHT - LEFT - 14.0, 21.0, 15.0),
+         theme.get(Role::Face),
+         Anchor::Middle,
+         "ARMISTICE",
+diff --git a/crates/sc-streamdeck/src/keys/quantum_drive.rs b/crates/sc-streamdeck/src/keys/quantum_drive.rs
+index 78c018a..79fe460 100644
+--- a/crates/sc-streamdeck/src/keys/quantum_drive.rs
++++ b/crates/sc-streamdeck/src/keys/quantum_drive.rs
+@@ -343,7 +343,7 @@ fn small(svg: &mut Svg, x: f32, baseline: f32, color: Rgb, anchor: Anchor, text:
+         FontFace::Condensed,
+         x,
+         baseline,
+-        Slot::new(RIGHT - LEFT, 12.0, 8.0),
++        Slot::new(RIGHT - LEFT, 18.0, 14.0),
+         color,
+         anchor,
+         text,
+@@ -512,7 +512,7 @@ fn words(svg: &mut Svg, font: FontFace, word: (&str, Rgb), under: Option<(&str,
+             font,
+             mid,
+             110.0,
+-            Slot::new(RIGHT - LEFT - 12.0, 15.0, 9.0),
++            Slot::new(RIGHT - LEFT - 12.0, 20.0, 14.0),
+             color,
+             Anchor::Middle,
+             text,
+@@ -565,7 +565,7 @@ fn drawing(style: &QuantumStyle, face: &Face, phase: &Phase, motion: f32) -> Svg
+                 font,
+                 72.0,
+                 84.0,
+-                Slot::new(RIGHT - LEFT - 16.0, 16.0, 10.0),
++                Slot::new(RIGHT - LEFT - 16.0, 20.0, 14.0),
+                 soft,
+                 Anchor::Middle,
+                 "NOT FITTED",
+@@ -815,7 +815,7 @@ fn in_flight(svg: &mut Svg, style: &QuantumStyle, room: &Room, flight: &Flight)
+         style.font,
+         mid,
+         104.0,
+-        Slot::new(RIGHT - LEFT - 8.0, 15.0, 9.0),
++        Slot::new(RIGHT - LEFT - 8.0, 20.0, 14.0),
+         travel,
+         Anchor::Middle,
+         &under,
+diff --git a/crates/sc-streamdeck/src/keys/ship/key.rs b/crates/sc-streamdeck/src/keys/ship/key.rs
+index 7f2383a..5ae940c 100644
+--- a/crates/sc-streamdeck/src/keys/ship/key.rs
++++ b/crates/sc-streamdeck/src/keys/ship/key.rs
+@@ -486,7 +486,7 @@ fn header(svg: &mut Svg, pen: &Pen<'_>, room: &Room) {
+     room.header(svg, |svg| {
+         let fitted = fit::fit_in(
+             &word,
+-            Slot::new(48.0, 14.0, 9.0),
++            Slot::new(54.0, 19.0, 14.0),
+             FontFace::Condensed,
+             false,
+         );
+@@ -621,7 +621,7 @@ fn no_ship(svg: &mut Svg, pen: &Pen<'_>, room: &Room) {
+         FontFace::Condensed,
+         MID,
+         116.0,
+-        Slot::new(RIGHT - LEFT, 14.0, 10.0),
++        Slot::new(RIGHT - LEFT, 19.0, 14.0),
+         soft,
+         Anchor::Middle,
+         "NO SHIP",
+@@ -978,7 +978,7 @@ fn name(svg: &mut Svg, pen: &Pen<'_>) {
+         FontFace::Condensed,
+         MID,
+         62.0,
+-        Slot::new(100.0, 15.0, 10.0),
++        Slot::new(104.0, 20.0, 14.0),
+         pen.word(Level::Calm),
+         Anchor::Middle,
+         &name.maker,
+@@ -998,7 +998,7 @@ fn name(svg: &mut Svg, pen: &Pen<'_>) {
+         FontFace::Condensed,
+         MID,
+         120.0,
+-        Slot::new(104.0, 17.0, 10.0),
++        Slot::new(104.0, 21.0, 14.0),
+         pen.steady(Level::Calm, pen.style.color),
+         Anchor::Middle,
+         &name.variant,
+diff --git a/crates/sc-streamdeck/src/render/meter.rs b/crates/sc-streamdeck/src/render/meter.rs
+index bc685fc..8ac2dee 100644
+--- a/crates/sc-streamdeck/src/render/meter.rs
++++ b/crates/sc-streamdeck/src/render/meter.rs
+@@ -360,7 +360,7 @@ pub fn vu(svg: &mut Svg, reading: &Reading, look: &Look<'_>) {
+         svg.text(
+             x,
+             y + 4.0,
+-            11.0,
++            14.0,
+             look.label_color,
+             Anchor::Middle,
+             &text,
+@@ -394,7 +394,7 @@ pub fn vu(svg: &mut Svg, reading: &Reading, look: &Look<'_>) {
+         svg.text(
+             14.0,
+             FOOT,
+-            13.0,
++            18.0,
+             look.accent,
+             Anchor::Start,
+             LEVEL_WORDS[level_index(reading.level())],
+@@ -446,15 +446,15 @@ pub fn led(svg: &mut Svg, reading: &Reading, look: &Look<'_>) {
+         arc(cx, cy, r + 10.0, from, from - step + 3.0),
+         look.value_color
+     ));
+-    let shown = shown(look, (18.0, 108.0), 60.0, 30.0, cy + 34.0);
++    let shown = shown(look, (30.0, 111.0), 88.0, 34.0, cy + 36.0);
+     let icon = if look.value_size.is_some() {
+         let (top, bottom) = (
+             cy - 34.0,
+             shown.baseline - shown.size * look.font.cap_height() - 4.0,
+         );
+-        ((top + bottom) / 2.0, (bottom - top).min(30.0))
++        ((top + bottom) / 2.0, (bottom - top).min(22.0))
+     } else {
+-        (cy - 10.0, 30.0)
++        (cy - 18.0, 20.0)
+     };
+     if icon.1 >= 10.0 {
+         look.icon.draw(svg, cx, icon.0, icon.1, look.accent);
+@@ -463,8 +463,8 @@ pub fn led(svg: &mut Svg, reading: &Reading, look: &Look<'_>) {
+     if !reading.thresholds.is_empty() {
+         svg.text(
+             cx,
+-            136.0,
+-            14.0,
++            138.0,
++            24.0,
+             look.accent,
+             Anchor::Middle,
+             LEVEL_WORDS[level_index(reading.level())],
+@@ -543,7 +543,7 @@ pub fn pointer(svg: &mut Svg, reading: &Reading, look: &Look<'_>) {
+     } else {
+         reading.words[1]
+     };
+-    svg.text(72.0, 136.0, 14.0, look.accent, Anchor::Middle, word, None);
++    svg.text(72.0, 137.0, 20.0, look.accent, Anchor::Middle, word, None);
+ }
+ 
+ /// Rings collapsing toward the centre, faster as the reading climbs; still at zero.
+@@ -619,7 +619,7 @@ pub fn rings(svg: &mut Svg, reading: &Reading, look: &Look<'_>) {
+         None => (String::new(), look.label_color),
+     };
+     if !caption.is_empty() {
+-        svg.text(cx, 136.0, 13.0, colour, Anchor::Middle, &caption, None);
++        svg.text(cx, 137.0, 19.0, colour, Anchor::Middle, &caption, None);
+     }
+ }
+ 
+diff --git a/crates/sc-streamdeck/src/render/svg.rs b/crates/sc-streamdeck/src/render/svg.rs
+index 02c595d..b876bdb 100644
+--- a/crates/sc-streamdeck/src/render/svg.rs
++++ b/crates/sc-streamdeck/src/render/svg.rs
+@@ -266,12 +266,17 @@ impl Svg {
+         if content.is_empty() {
+             return;
+         }
+-        let halo = halo.map_or_else(String::new, |colour| {
+-            format!(
++        let halo = match halo {
++            Some(colour) => format!(
+                 r#" stroke="{colour}" stroke-width="{}" stroke-linejoin="round" paint-order="stroke""#,
+                 n((size / 7.0).max(2.0))
+-            )
+-        });
++            ),
++            // Thicken small unhaloed text slightly so condensed stems stay readable on 72x72 LCDs.
++            None if size <= 26.0 => format!(
++                r#" stroke="{fill}" stroke-width="0.95" stroke-linejoin="round" paint-order="stroke""#
++            ),
++            None => String::new(),
++        };
+ 
+         if face == font::Face::Condensed && !tabular {
+             self.out.push_str(&format!(
+diff --git a/crates/sc-streamdeck/src/render/trigger_face.rs b/crates/sc-streamdeck/src/render/trigger_face.rs
+index b7febde..7d89779 100644
+--- a/crates/sc-streamdeck/src/render/trigger_face.rs
++++ b/crates/sc-streamdeck/src/render/trigger_face.rs
+@@ -208,7 +208,7 @@ impl TriggerFace<'_> {
+             _ => None,
+         };
+         let placement = match s.icon {
+-            IconStyle::Glyph => Some((18.0, 18.0, 108.0)),
++            IconStyle::Glyph => Some((10.0, 10.0, 124.0)),
+             IconStyle::GlyphLabel => {
+                 let top = spot
+                     .as_ref()
+diff --git a/xtask/src/art/action.rs b/xtask/src/art/action.rs
+index 43e2214..1e0a542 100644
+--- a/xtask/src/art/action.rs
++++ b/xtask/src/art/action.rs
+@@ -16,12 +16,12 @@ const DANGER: [u8; 3] = [255, 65, 54];
+ const EDGE: i32 = SIZE as i32 - 1;
+ 
+ const TEXT_PAD: usize = 4;
+-const GLYPH_BOX: usize = 72;
+-const GLYPH_TOP: usize = 14;
+-const GLYPH_LABEL_BASELINE: f64 = 127.0;
+-const GLYPH_LABEL_SIZES: std::ops::RangeInclusive<u32> = 16..=26;
++const GLYPH_BOX: usize = 66;
++const GLYPH_TOP: usize = 10;
++const GLYPH_LABEL_BASELINE: f64 = 128.0;
++const GLYPH_LABEL_SIZES: std::ops::RangeInclusive<u32> = 24..=34;
+ /// The plugin draws its border over the tile's edge, so the label keeps clear of it.
+-const GLYPH_LABEL_PAD: usize = 12;
++const GLYPH_LABEL_PAD: usize = 8;
+ 
+ /// 16 px here is 8 px on a 72 px key; labels are budgeted at 8 characters to stay above it.
+ const MIN_FONT: u32 = 16;

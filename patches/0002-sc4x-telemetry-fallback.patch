@@ -1,0 +1,58 @@
+diff --git a/crates/sc-telemetry-client/src/stream.rs b/crates/sc-telemetry-client/src/stream.rs
+index 3487fe6..ef8e35e 100644
+--- a/crates/sc-telemetry-client/src/stream.rs
++++ b/crates/sc-telemetry-client/src/stream.rs
+@@ -335,7 +335,24 @@ async fn session(
+ ) -> Result<(), ClientError> {
+     let channel = conn::connect(addr, passphrase).await?;
+ 
+-    let actions = rpc::list_triggerable_actions(&channel).await?;
++    let (actions, legacy_stream) = match rpc::list_triggerable_actions(&channel).await {
++        Ok(actions) => (actions, None),
++        Err(ClientError::Rpc(status)) if status.code() == tonic::Code::Unimplemented => {
++            // Star Citizen 4.x exposes TelemetryStream without ListTriggerableActions / TriggerGameAction.
++            // Open TelemetryStream before marking Connected so an unrelated gRPC listener still fails.
++            let mut client = crate::service_client(&channel);
++            let stream = client
++                .telemetry_stream(TelemetryStreamRequest {})
++                .await?
++                .into_inner();
++            tracing::warn!(
++                addr,
++                "ListTriggerableActions unimplemented (Star Citizen 4.x); connected with telemetry stream only"
++            );
++            (Vec::new(), Some(stream))
++        }
++        Err(err) => return Err(err),
++    };
+     tracing::info!(addr, actions = actions.len(), "connected to game telemetry");
+ 
+     // Channel and allowlist before status, so whatever reacts to `Connected` finds them set.
+@@ -343,16 +360,25 @@ async fn session(
+     senders.channel.send_replace(Some(channel.clone()));
+     senders.status.send_replace(ConnectionStatus::Connected);
+ 
+-    pump_frames(channel, senders).await
++    match legacy_stream {
++        Some(stream) => drain_frames(stream, senders).await,
++        None => pump_frames(channel, senders).await,
++    }
+ }
+ 
+ async fn pump_frames(channel: Link, senders: &Senders) -> Result<(), ClientError> {
+     let mut client = crate::service_client(&channel);
+-    let mut stream = client
++    let stream = client
+         .telemetry_stream(TelemetryStreamRequest {})
+         .await?
+         .into_inner();
++    drain_frames(stream, senders).await
++}
+ 
++async fn drain_frames(
++    mut stream: tonic::Streaming<TelemetryStreamResponse>,
++    senders: &Senders,
++) -> Result<(), ClientError> {
+     loop {
+         match stream.message().await {
+             Ok(Some(frame)) => {

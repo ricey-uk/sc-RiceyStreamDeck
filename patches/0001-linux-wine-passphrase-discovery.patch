@@ -1,0 +1,79 @@
+diff --git a/crates/sc-streamdeck/src/game_install.rs b/crates/sc-streamdeck/src/game_install.rs
+index f985758..c9286b6 100644
+--- a/crates/sc-streamdeck/src/game_install.rs
++++ b/crates/sc-streamdeck/src/game_install.rs
+@@ -190,14 +190,67 @@ pub fn lookup_in(roots: &[PathBuf]) -> Result<Found, Miss> {
+ /// The running game's channel root, else the default installs that exist.
+ #[must_use]
+ pub fn roots() -> Vec<PathBuf> {
+-    match running_exe().as_deref().and_then(channel_root) {
+-        Some(root) => vec![root],
+-        None => DEFAULT_ROOTS
+-            .iter()
+-            .map(PathBuf::from)
+-            .filter(|root| root.is_dir())
+-            .collect(),
++    if let Ok(custom) = std::env::var("SC_GAME_DIR") {
++        let custom_path = PathBuf::from(custom.trim());
++        if custom_path.is_dir() {
++            // Accept either a channel root (…/StarCitizen/LIVE) or a parent/prefix directory.
++            if !profile_files(&custom_path).is_empty() {
++                return vec![custom_path];
++            }
++            let mut found = Vec::new();
++            for suffix in [
++                "LIVE",
++                "PTU",
++                "EPTU",
++                "drive_c/Program Files/Roberts Space Industries/StarCitizen/LIVE",
++                "drive_c/Program Files/Roberts Space Industries/StarCitizen/PTU",
++                "drive_c/Program Files/Roberts Space Industries/StarCitizen/EPTU",
++            ] {
++                let candidate = custom_path.join(suffix);
++                if candidate.is_dir() {
++                    found.push(candidate);
++                }
++            }
++            if !found.is_empty() {
++                return found;
++            }
++        }
++    }
++    if let Some(root) = running_exe().as_deref().and_then(channel_root) {
++        if !profile_files(&root).is_empty() || cfg!(windows) {
++            return vec![root];
++        }
++    }
++    let mut found: Vec<PathBuf> = DEFAULT_ROOTS
++        .iter()
++        .map(PathBuf::from)
++        .filter(|root| root.is_dir())
++        .collect();
++    #[cfg(target_os = "linux")]
++    if let Ok(home) = std::env::var("HOME") {
++        let home = PathBuf::from(home);
++        for rel in [
++            "Games/star-citizen/drive_c/Program Files/Roberts Space Industries/StarCitizen",
++            "Games/StarCitizen/drive_c/Program Files/Roberts Space Industries/StarCitizen",
++            "Games/rsi-launcher/drive_c/Program Files/Roberts Space Industries/StarCitizen",
++            ".wine/drive_c/Program Files/Roberts Space Industries/StarCitizen",
++        ] {
++            let base = home.join(rel);
++            for channel in ["LIVE", "PTU", "EPTU", "TECH-PREVIEW"] {
++                let candidate = base.join(channel);
++                if candidate.is_dir() && !found.contains(&candidate) {
++                    found.push(candidate);
++                }
++            }
++        }
++        // Prefer whichever channel's profile was modified most recently.
++        found.sort_by(|a, b| {
++            let ma = profile_files(a).first().and_then(|f| modified(f));
++            let mb = profile_files(b).first().and_then(|f| modified(f));
++            mb.cmp(&ma)
++        });
+     }
++    found
+ }
+ 
+ /// The newest profile file under any of the roots.
