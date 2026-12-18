@@ -6,6 +6,7 @@ import base64
 from collections import deque
 from dataclasses import dataclass, field
 import hashlib
+import html
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -19,7 +20,7 @@ import subprocess
 import threading
 import time
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from loguru import logger as log
 from PIL import Image
@@ -32,6 +33,47 @@ from .metadata import (
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_WS_PAYLOAD = 16 * 1024 * 1024  # 16 MiB safety cap
+
+
+_LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost"})
+
+
+def _host_name(host: str) -> str:
+    """Host part of a Host header or URL netloc, lower-cased and without the port."""
+    host = host.strip().lower()
+    if host.startswith("["):
+        return host[1:].split("]", 1)[0]
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+def _request_allowed(host: str | None, origin: str | None, inspector_port: int) -> bool:
+    """Decide whether a local HTTP or WebSocket request may be served.
+
+    Both servers listen on loopback only, but a web page in the user's browser can
+    still reach loopback ports. Two rules keep other sites out:
+
+    * the Host header must be a loopback name (stops DNS rebinding), and
+    * a browser Origin, when sent, must be our own inspector page. Clients that
+      send no Origin, such as the sc-streamdeck engine, are not browsers.
+    """
+    if _host_name(host or "") not in _LOOPBACK_NAMES:
+        return False
+    if origin is None:
+        return True
+    try:
+        parsed = urlparse(origin)
+        return (
+            parsed.scheme == "http"
+            and _host_name(parsed.netloc) in _LOOPBACK_NAMES
+            and parsed.port == inspector_port
+        )
+    except ValueError:
+        return False
+
+
+def _js_json(value: Any) -> str:
+    """json.dumps that is safe to place inside an inline <script> block."""
+    return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -70,7 +112,7 @@ class _WSConnection:
         self._send_lock = threading.Lock()
         self._closed = False
 
-    def handshake(self) -> bool:
+    def handshake(self, request_allowed: Callable[[dict[str, str]], bool] | None = None) -> bool:
         self.sock.settimeout(5.0)
         raw = bytearray()
         try:
@@ -90,6 +132,13 @@ class _WSConnection:
             if ":" in line:
                 k, v = line.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
+
+        if request_allowed is not None and not request_allowed(headers):
+            try:
+                self.sock.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            return False
 
         ws_key = headers.get("sec-websocket-key")
         if not ws_key:
@@ -806,7 +855,9 @@ class StarDeckBridge:
 
     def _handle_ws_client(self, client_sock: socket.socket, addr: tuple[str, int]) -> None:
         conn = _WSConnection(client_sock, addr)
-        if not conn.handshake():
+        if not conn.handshake(
+            lambda h: _request_allowed(h.get("host"), h.get("origin"), self._http_port)
+        ):
             conn.close()
             return
 
@@ -1202,6 +1253,11 @@ class StarDeckBridge:
                 pass
 
             def do_GET(self) -> None:  # noqa: N802
+                if not _request_allowed(
+                    self.headers.get("Host"), self.headers.get("Origin"), bridge._http_port
+                ):
+                    self._send_bytes(HTTPStatus.FORBIDDEN, "text/plain; charset=utf-8", b"Forbidden")
+                    return
                 parsed = urlparse(self.path)
                 rel = parsed.path
 
@@ -1235,15 +1291,17 @@ class StarDeckBridge:
                 rows_html = []
                 for s in slots:
                     meta = bridge.metadata.actions_by_uuid.get(s.action_uuid, {})
-                    name = meta.get("Name", s.action_uuid.split(".")[-1])
+                    name = html.escape(str(meta.get("Name", s.action_uuid.split(".")[-1])))
+                    ctx_q = quote(s.context, safe="")
                     rows_html.append(
-                        f'<li><a href="/propertyinspector/inspector.html?context={s.context}">'
+                        f'<li><a href="/propertyinspector/inspector.html?context={ctx_q}">'
                         f"Key ({s.column},{s.row}) — {name}</a></li>"
                     )
                 if not rows_html:
                     rows_html.append("<li class='muted'>No active SC-RiceyStreamDeck keys on the current page.</li>")
 
-                html = f"""<!DOCTYPE html>
+                status = html.escape(status)
+                page = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>SC-RiceyStreamDeck Inspector</title>
 <style>
   body {{ background:#1a1e24; color:#e5ecf4; font:14px/1.6 system-ui,sans-serif; max-width:680px; margin:28px auto; padding:0 16px; }}
@@ -1263,7 +1321,7 @@ class StarDeckBridge:
   <h2>Active Keys on Current Deck Page</h2>
   <ul>{"".join(rows_html)}</ul>
 </body></html>"""
-                self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", html.encode("utf-8"))
+                self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", page.encode("utf-8"))
 
             def _serve_inspector(self, ctx: str) -> None:
                 pi_path = os.path.join(bridge.bundle_dir, "propertyinspector", "pi.html")
@@ -1300,6 +1358,7 @@ class StarDeckBridge:
                     }
                 else:
                     is_global = True
+                    ctx = "__global__"
                     title_label = "Global Plugin Settings"
                     action_info = {
                         "action": f"{UPSTREAM_PLUGIN_UUID}.status",
@@ -1325,9 +1384,9 @@ class StarDeckBridge:
                     "<script>\n"
                     "window.addEventListener('DOMContentLoaded', function() {\n"
                     f"  const port = {bridge._ws_port};\n"
-                    f"  const uuid = {json.dumps(ctx)};\n"
-                    f"  const info = {json.dumps(json.dumps(info))};\n"
-                    f"  const actionInfo = {json.dumps(json.dumps(action_info))};\n"
+                    f"  const uuid = {_js_json(ctx)};\n"
+                    f"  const info = {_js_json(json.dumps(info))};\n"
+                    f"  const actionInfo = {_js_json(json.dumps(action_info))};\n"
                     "  if (typeof connectElgatoStreamDeckSocket === 'function') {\n"
                     "    connectElgatoStreamDeckSocket(port, uuid, 'registerPropertyInspector', info, actionInfo);\n"
                     "  }\n"

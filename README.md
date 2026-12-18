@@ -84,6 +84,14 @@ Then restart StreamController and pick **`SC-RiceyStreamDeck - Flight`** on your
 ### Testing without launching Star Citizen
 Open **Plugin Settings → SC-RiceyStreamDeck** in StreamController and set **Demo Mode** to **Fake Telemetry Data** to see all gauges, bars, annunciators, and flight instruments animate immediately.
 
+## Tests
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+These start the plugin's loopback servers and check that requests from other websites (wrong `Origin` or `Host`) are refused. They need `loguru` and `pillow`.
+
 ## Licenses & trademarks
 
 - Original code in this repository (StreamController bridge, page generator, build/install scripts, and patch files) is licensed under the **MIT License** — see [LICENSE](LICENSE).
