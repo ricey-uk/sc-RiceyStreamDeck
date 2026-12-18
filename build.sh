@@ -122,5 +122,22 @@ python3 "$ROOT_DIR/tools/generate_pages.py" \
   --profile "$BUNDLE_DST/profiles/StarDeck MK2.streamDeckProfile" \
   --out "$ROOT_DIR/streamcontroller/pages"
 
+echo "==> Packaging OpenDeck Linux plugin bundle & MK.2 profiles..."
+OPENDECK_PLUGIN_DIR="$ROOT_DIR/opendeck/uk.ricey.sc-riceystreamdeck.sdPlugin"
+python3 "$ROOT_DIR/tools/package_opendeck.py" \
+  --bundle "$BUNDLE_SRC" \
+  --binary "$UPSTREAM/target/release/sc-streamdeck" \
+  --icon "$PLUGIN_DIR/assets/icon.svg" \
+  --upstream "$UPSTREAM" \
+  --out-dir "$OPENDECK_PLUGIN_DIR" \
+  --out-archive "$ROOT_DIR/dist/SC-RiceyStreamDeck.streamDeckPlugin"
+
+python3 "$ROOT_DIR/tools/generate_opendeck_profiles.py" \
+  --profile "$BUNDLE_DST/profiles/StarDeck MK2.streamDeckProfile" \
+  --plugin-dir "$OPENDECK_PLUGIN_DIR" \
+  --out "$ROOT_DIR/opendeck/profiles"
+
 echo ""
-echo "Build complete! Run ./streamcontroller/install.sh to install into StreamController."
+echo "Build complete!"
+echo "  StreamController: ./streamcontroller/install.sh"
+echo "  OpenDeck:         ./opendeck/install.sh  (or import dist/SC-RiceyStreamDeck.streamDeckPlugin)"

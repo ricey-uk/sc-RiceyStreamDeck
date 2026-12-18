@@ -1,0 +1,568 @@
+diff --git a/crates/sc-streamdeck/Cargo.toml b/crates/sc-streamdeck/Cargo.toml
+index 181ffe6..0875cad 100644
+--- a/crates/sc-streamdeck/Cargo.toml
++++ b/crates/sc-streamdeck/Cargo.toml
+@@ -49,6 +49,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "ti
+ tokio-tungstenite.workspace = true
+ tonic = { workspace = true, features = ["channel"] }
+ ttf-parser.workspace = true
++zip.workspace = true
+ 
+ # The danger list is data: `build.rs` turns `assets.toml`'s `hold_to_confirm` flags into a
+ # compiled table, so the destructive actions are never named in Rust.
+@@ -60,10 +61,10 @@ toml.workspace = true
+ [target.'cfg(windows)'.dependencies]
+ enigo.workspace = true
+ 
+-# Linux: /dev/uinput keyboard injection for shortcut keys and Star Citizen 4.x action fallback.
+-[target.'cfg(target_os = "linux")'.dependencies]
+-libc = "0.2"
+-
++# Linux: /dev/uinput keyboard injection for shortcut keys and Star Citizen 4.x action fallback.
++[target.'cfg(target_os = "linux")'.dependencies]
++libc = "0.2"
++
+ [dev-dependencies]
+ sc-telemetry-mock.workspace = true
+ # `test-util` is what lets the tick, the 5 s staleness timer and the emit-rate valve be tested on a
+diff --git a/crates/sc-streamdeck/src/deck.rs b/crates/sc-streamdeck/src/deck.rs
+index 9a2dbd4..a492da8 100644
+--- a/crates/sc-streamdeck/src/deck.rs
++++ b/crates/sc-streamdeck/src/deck.rs
+@@ -35,6 +35,7 @@ use crate::profiles::{Decision, InstallQueue, PlacedPage, ProfileSupervisor};
+ use crate::render::trigger_face::PressEffect;
+ use crate::settings::{self, GlobalSettings};
+ use crate::tick::RenderTick;
++use crate::virtual_deck::VirtualDeck;
+ 
+ #[derive(Clone)]
+ pub struct DeckHandle {
+@@ -187,6 +188,7 @@ pub struct Plugin {
+     launch_window: Duration,
+     game_root: Option<PathBuf>,
+     schemas: Schemas,
++    virtual_deck: VirtualDeck,
+ }
+ 
+ impl Plugin {
+@@ -195,10 +197,12 @@ impl Plugin {
+         let game = GameSupervisor::new(settings.addr());
+ 
+         let mut profiles = ProfileSupervisor::new();
++        let mut virtual_deck = VirtualDeck::default();
+         if let Ok(info) = args.parse_info() {
+             for device in &info.devices {
+                 if let Some(id) = device.id.as_deref() {
+                     let _ = profiles.attach(id, device.device_type);
++                    virtual_deck.note_device(id, device.device_type);
+                 }
+             }
+         }
+@@ -248,6 +252,7 @@ impl Plugin {
+             launch_window: LAUNCH_WINDOW,
+             game_root: None,
+             schemas: Schemas::load_all(&crate::render::art::plugin_dir().unwrap_or_default()),
++            virtual_deck,
+         }
+     }
+ 
+@@ -437,7 +442,7 @@ impl Plugin {
+         }
+     }
+ 
+-    fn on_decision(&self, decision: Decision) {
++    fn on_decision(&mut self, decision: Decision) {
+         for warning in decision.warnings {
+             self.deck.logger().warn(warning);
+         }
+@@ -458,7 +463,31 @@ impl Plugin {
+         }
+     }
+ 
+-    fn send_switch(&self, switch: &crate::profiles::Switch) {
++    fn send_switch(&mut self, switch: &crate::profiles::Switch) {
++        if self.virtual_deck.has_device(&switch.device) {
++            self.deck.logger().info(format!(
++                "virtual-switching deck {} to profile `{}`, page {}",
++                switch.device, switch.profile, switch.page
++            ));
++            let updates = self
++                .virtual_deck
++                .switch_page(&switch.device, switch.profile, switch.page);
++            for (context, _, _) in &updates {
++                self.on_will_disappear(context);
++            }
++            for (context, spec, coords) in updates {
++                if let Some(spec) = spec {
++                    self.on_will_appear(&spec.action_uuid, &context, &switch.device, spec.settings);
++                    self.tick.note_appear(&context, Some(coords));
++                } else {
++                    self.deck.clear_title(&context);
++                    self.deck
++                        .send(Outbound::set_image(&context, VirtualDeck::blank_image()));
++                }
++            }
++            self.tick.set_pages(self.profiles.page_views());
++            return;
++        }
+         self.deck.logger().debug(|| {
+             format!(
+                 "switching deck {} to profile `{}`, page {}",
+@@ -563,29 +592,83 @@ impl Plugin {
+ 
+         match event {
+             Inbound::WillAppear(appear) => {
+-                let intro = (appear.payload.controller != Some(sd_protocol::Controller::Encoder))
+-                    .then(|| {
+-                        appear
+-                            .payload
+-                            .coordinates
+-                            .as_ref()
+-                            .map(|at| (at.column, at.row))
+-                    });
+-                self.on_will_appear(
+-                    &appear.action,
+-                    &appear.context,
+-                    &appear.device,
+-                    appear.payload.settings,
+-                );
+-                if let Some(position) = intro {
+-                    self.tick.note_appear(&appear.context, position);
++                let coords = appear
++                    .payload
++                    .coordinates
++                    .as_ref()
++                    .map(|at| (at.column, at.row));
++                let intro =
++                    (appear.payload.controller != Some(sd_protocol::Controller::Encoder))
++                        .then_some(coords);
++                if VirtualDeck::is_auto_slot(&appear.action) {
++                    if let Some(spec) = self.virtual_deck.bind(
++                        &appear.context,
++                        &appear.device,
++                        coords,
++                        &appear.payload.settings,
++                    ) {
++                        self.on_will_appear(
++                            &spec.action_uuid,
++                            &appear.context,
++                            &appear.device,
++                            spec.settings,
++                        );
++                        if let Some(position) = intro {
++                            self.tick.note_appear(&appear.context, position);
++                        }
++                    } else {
++                        self.deck.clear_title(&appear.context);
++                        self.deck.send(Outbound::set_image(
++                            &appear.context,
++                            VirtualDeck::blank_image(),
++                        ));
++                    }
++                } else {
++                    self.on_will_appear(
++                        &appear.action,
++                        &appear.context,
++                        &appear.device,
++                        appear.payload.settings,
++                    );
++                    if let Some(position) = intro {
++                        self.tick.note_appear(&appear.context, position);
++                    }
+                 }
+             }
+             Inbound::WillDisappear(disappear) => {
++                self.virtual_deck.unbind(&disappear.context);
+                 self.on_will_disappear(&disappear.context);
+             }
+             Inbound::DidReceiveSettings(update) => {
+-                if let Some(key) = self.keys.get_mut(&update.context) {
++                if self.virtual_deck.is_bound(&update.context) {
++                    let coords = update
++                        .payload
++                        .coordinates
++                        .as_ref()
++                        .map(|at| (at.column, at.row))
++                        .or_else(|| self.virtual_deck.slot_coords(&update.context));
++                    self.on_will_disappear(&update.context);
++                    if let Some(spec) = self.virtual_deck.bind(
++                        &update.context,
++                        &update.device,
++                        coords,
++                        &update.payload.settings,
++                    ) {
++                        self.on_will_appear(
++                            &spec.action_uuid,
++                            &update.context,
++                            &update.device,
++                            spec.settings,
++                        );
++                        self.tick.note_appear(&update.context, coords);
++                    } else {
++                        self.deck.clear_title(&update.context);
++                        self.deck.send(Outbound::set_image(
++                            &update.context,
++                            VirtualDeck::blank_image(),
++                        ));
++                    }
++                } else if let Some(key) = self.keys.get_mut(&update.context) {
+                     key.settings = update.payload.settings;
+                 }
+             }
+@@ -805,6 +888,7 @@ impl Plugin {
+     }
+ 
+     fn on_device_connect(&mut self, device: &str, info: &DeviceInfo) {
++        self.virtual_deck.note_device(device, info.device_type);
+         if !self.profiles.attach(device, info.device_type) {
+             return;
+         }
+@@ -824,6 +908,7 @@ impl Plugin {
+     }
+ 
+     fn on_device_disconnect(&mut self, device: &str) {
++        self.virtual_deck.forget_device(device);
+         self.placements
+             .retain(|_, (placed_on, _)| placed_on != device);
+         if self.profiles.detach(device) {
+diff --git a/crates/sc-streamdeck/src/lib.rs b/crates/sc-streamdeck/src/lib.rs
+index d11b222..9d6aa34 100644
+--- a/crates/sc-streamdeck/src/lib.rs
++++ b/crates/sc-streamdeck/src/lib.rs
+@@ -31,3 +31,4 @@ pub mod stale;
+ pub mod style;
+ pub mod switching;
+ pub mod tick;
++pub mod virtual_deck;
+diff --git a/crates/sc-streamdeck/src/virtual_deck.rs b/crates/sc-streamdeck/src/virtual_deck.rs
+new file mode 100644
+index 0000000..eb5816c
+--- /dev/null
++++ b/crates/sc-streamdeck/src/virtual_deck.rs
+@@ -0,0 +1,326 @@
++//! Virtual multi-page deck multiplexer for hosts without plugin-initiated `switchToProfile`
++//! (such as OpenDeck).
++//!
++//! When a host places `com.cloudimperiumgames.stardeck.auto-slot` actions on a device's keypad,
++//! each context is bound to its `(column, row)` in the bundled `.streamDeckProfile` archive.
++//! Whenever automatic telemetry context switching or a `page-nav` key press requests a page
++//! switch for that device, [`VirtualDeck`] resolves the new page's action & settings for every
++//! bound slot so the plugin hot-swaps all keys in place without needing host profile switching.
++
++use std::collections::HashMap;
++use std::fs::File;
++use std::io::Read;
++use std::path::Path;
++use std::sync::OnceLock;
++
++use base64::Engine as _;
++use sd_protocol::{DeviceType, ImageSource, Settings};
++use serde_json::Value;
++
++use crate::render::art;
++
++pub const AUTO_SLOT_UUID: &str = "com.cloudimperiumgames.stardeck.auto-slot";
++
++const PAGE_DIGITS: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTVW";
++
++#[derive(Clone, Debug)]
++pub struct VirtualKeySpec {
++    pub action_uuid: String,
++    pub settings: Settings,
++}
++
++#[derive(Clone, Debug)]
++pub struct VirtualProfile {
++    pub pages: Vec<HashMap<(u32, u32), VirtualKeySpec>>,
++}
++
++#[derive(Clone, Debug)]
++pub struct AutoSlot {
++    pub context: String,
++    pub device: String,
++    pub profile: String,
++    pub col: u32,
++    pub row: u32,
++}
++
++#[derive(Default)]
++pub struct VirtualDeck {
++    profiles: HashMap<String, Option<VirtualProfile>>,
++    device_profiles: HashMap<String, String>,
++    active_page: HashMap<String, u8>,
++    slots: HashMap<String, AutoSlot>,
++}
++
++impl VirtualDeck {
++    #[must_use]
++    pub fn is_auto_slot(action_uuid: &str) -> bool {
++        action_uuid == AUTO_SLOT_UUID
++    }
++
++    pub fn note_device(&mut self, device: &str, device_type: DeviceType) {
++        self.device_profiles
++            .insert(device.to_owned(), default_profile_for(device_type).to_owned());
++    }
++
++    pub fn forget_device(&mut self, device: &str) {
++        self.device_profiles.remove(device);
++        self.active_page.remove(device);
++        self.slots.retain(|_, slot| slot.device != device);
++    }
++
++    #[must_use]
++    pub fn has_device(&self, device: &str) -> bool {
++        self.slots.values().any(|slot| slot.device == device)
++    }
++
++    #[must_use]
++    pub fn is_bound(&self, context: &str) -> bool {
++        self.slots.contains_key(context)
++    }
++
++    #[must_use]
++    pub fn slot_coords(&self, context: &str) -> Option<(u32, u32)> {
++        self.slots.get(context).map(|slot| (slot.col, slot.row))
++    }
++
++    pub fn bind(
++        &mut self,
++        context: &str,
++        device: &str,
++        coords: Option<(u32, u32)>,
++        settings: &Settings,
++    ) -> Option<VirtualKeySpec> {
++        let col = settings
++            .get("slot_col")
++            .and_then(Value::as_u64)
++            .and_then(|v| u32::try_from(v).ok())
++            .or_else(|| coords.map(|(c, _)| c))
++            .unwrap_or(0);
++        let row = settings
++            .get("slot_row")
++            .and_then(Value::as_u64)
++            .and_then(|v| u32::try_from(v).ok())
++            .or_else(|| coords.map(|(_, r)| r))
++            .unwrap_or(0);
++        let profile = settings
++            .get("slot_profile")
++            .and_then(Value::as_str)
++            .map(str::trim)
++            .filter(|s| !s.is_empty())
++            .map(str::to_owned)
++            .or_else(|| self.device_profiles.get(device).cloned())
++            .unwrap_or_else(|| "StarDeck MK2".to_owned());
++
++        let page = self.active_page.get(device).copied().unwrap_or(0);
++        self.slots.insert(
++            context.to_owned(),
++            AutoSlot {
++                context: context.to_owned(),
++                device: device.to_owned(),
++                profile: profile.clone(),
++                col,
++                row,
++            },
++        );
++        self.spec_at(&profile, page, col, row)
++    }
++
++    pub fn unbind(&mut self, context: &str) -> bool {
++        self.slots.remove(context).is_some()
++    }
++
++    /// Switches `device` to `page` and returns every bound slot with its resolved key spec.
++    pub fn switch_page(
++        &mut self,
++        device: &str,
++        profile: &str,
++        page: u8,
++    ) -> Vec<(String, Option<VirtualKeySpec>, (u32, u32))> {
++        self.active_page.insert(device.to_owned(), page);
++        let matching: Vec<AutoSlot> = self
++            .slots
++            .values()
++            .filter(|slot| slot.device == device)
++            .cloned()
++            .collect();
++
++        let mut out = Vec::with_capacity(matching.len());
++        for slot in matching {
++            let target_profile = if !slot.profile.is_empty() {
++                slot.profile.as_str()
++            } else {
++                profile
++            };
++            let spec = self.spec_at(target_profile, page, slot.col, slot.row);
++            out.push((slot.context, spec, (slot.col, slot.row)));
++        }
++        out
++    }
++
++    fn spec_at(&mut self, profile: &str, page: u8, col: u32, row: u32) -> Option<VirtualKeySpec> {
++        let loaded = self.load_profile(profile)?;
++        let page_map = loaded.pages.get(usize::from(page))?;
++        page_map.get(&(col, row)).cloned()
++    }
++
++    fn load_profile(&mut self, profile: &str) -> Option<&VirtualProfile> {
++        if !self.profiles.contains_key(profile) {
++            let loaded = art::plugin_dir()
++                .map(|dir| dir.join("profiles").join(format!("{profile}.streamDeckProfile")))
++                .and_then(|path| read_profile_archive(&path));
++            self.profiles.insert(profile.to_owned(), loaded);
++        }
++        self.profiles.get(profile).and_then(Option::as_ref)
++    }
++
++    /// A 144×144 opaque dark tile used to clear slots that have no key on the active page.
++    #[must_use]
++    pub fn blank_image() -> ImageSource {
++        static BLANK: OnceLock<ImageSource> = OnceLock::new();
++        BLANK
++            .get_or_init(|| {
++                let mut pixmap = tiny_skia::Pixmap::new(144, 144).expect("144x144 allocates");
++                pixmap.fill(tiny_skia::Color::from_rgba8(10, 18, 32, 255));
++                let encoded = pixmap
++                    .encode_png()
++                    .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
++                    .unwrap_or_default();
++                if encoded.is_empty() {
++                    ImageSource::Clear
++                } else {
++                    ImageSource::png_base64(&encoded)
++                }
++            })
++            .clone()
++    }
++}
++
++#[must_use]
++pub fn default_profile_for(device_type: DeviceType) -> &'static str {
++    match device_type.0 {
++        1 => "StarDeck Mini",
++        2 => "StarDeck XL",
++        3 => "StarDeck Mobile",
++        7 => "StarDeck Plus",
++        9 => "StarDeck Neo",
++        11 => "StarDeck Virtual",
++        12 => "StarDeck Galleon",
++        13 => "StarDeck Plus XL",
++        _ => "StarDeck MK2",
++    }
++}
++
++fn page_directory(uuid: &str) -> Option<String> {
++    let hex: String = uuid.chars().filter(|c| *c != '-').collect();
++    let mut value = u128::from_str_radix(&hex, 16).ok()?;
++    let mut digits = [0u8; 26];
++    digits[25] = PAGE_DIGITS[((value & 0b111) as usize) << 2];
++    value >>= 3;
++    for digit in digits[..25].iter_mut().rev() {
++        *digit = PAGE_DIGITS[(value & 31) as usize];
++        value >>= 5;
++    }
++    let mut name = String::from_utf8(digits.to_vec()).ok()?;
++    name.push('Z');
++    Some(name)
++}
++
++fn read_zip_json(archive: &mut zip::ZipArchive<File>, entry: &str) -> Option<Value> {
++    let mut file = archive.by_name(entry).ok()?;
++    let mut text = String::new();
++    file.read_to_string(&mut text).ok()?;
++    serde_json::from_str(&text).ok()
++}
++
++pub fn read_profile_archive(path: &Path) -> Option<VirtualProfile> {
++    let file = File::open(path).ok()?;
++    let mut archive = zip::ZipArchive::new(file).ok()?;
++
++    let mut root_manifest: Option<String> = None;
++    for i in 0..archive.len() {
++        let name = archive.by_index(i).ok()?.name().to_owned();
++        if name.ends_with("manifest.json")
++            && root_manifest
++                .as_ref()
++                .is_none_or(|cur| name.len() < cur.len())
++        {
++            root_manifest = Some(name);
++        }
++    }
++    let root_name = root_manifest?;
++    let root_dir = root_name.strip_suffix("manifest.json")?;
++    let root_json = read_zip_json(&mut archive, &root_name)?;
++
++    let page_uuids = root_json.get("Pages")?.get("Pages")?.as_array()?;
++    let mut pages = Vec::with_capacity(page_uuids.len());
++
++    for uuid_val in page_uuids {
++        let mut page_keys = HashMap::new();
++        if let Some(pdir) = uuid_val.as_str().and_then(page_directory) {
++            let entry = format!("{root_dir}Profiles/{pdir}/manifest.json");
++            if let Some(pm) = read_zip_json(&mut archive, &entry) {
++                if let Some(controllers) = pm.get("Controllers").and_then(Value::as_array) {
++                    for ctrl in controllers {
++                        let ctrl_type = ctrl.get("Type").and_then(Value::as_str);
++                        if !matches!(ctrl_type, None | Some("Keypad")) {
++                            continue;
++                        }
++                        if let Some(actions) = ctrl.get("Actions").and_then(Value::as_object) {
++                            for (coord, action_obj) in actions {
++                                let Some((col_s, row_s)) = coord.split_once(',') else {
++                                    continue;
++                                };
++                                let (Ok(col), Ok(row)) = (col_s.parse::<u32>(), row_s.parse::<u32>())
++                                else {
++                                    continue;
++                                };
++                                let Some(action_uuid) = action_obj
++                                    .get("UUID")
++                                    .and_then(Value::as_str)
++                                    .filter(|u| !u.is_empty())
++                                else {
++                                    continue;
++                                };
++                                let settings = action_obj
++                                    .get("Settings")
++                                    .cloned()
++                                    .unwrap_or_else(|| serde_json::json!({}));
++                                page_keys.insert(
++                                    (col, row),
++                                    VirtualKeySpec {
++                                        action_uuid: action_uuid.to_owned(),
++                                        settings,
++                                    },
++                                );
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        pages.push(page_keys);
++    }
++
++    Some(VirtualProfile { pages })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn page_directory_matches_upstream_base32() {
++        assert_eq!(
++            page_directory("3c639036-75d0-31b4-e24f-9ff2fd45ac64").as_deref(),
++            Some("7HHP0DJLQ0OR9OIFJWPFQHDCCGZ")
++        );
++    }
++
++    #[test]
++    fn blank_image_encodes_png_data_uri() {
++        match VirtualDeck::blank_image() {
++            ImageSource::Base64(uri) => assert!(uri.starts_with("data:image/png;base64,")),
++            other => panic!("expected base64 png, got {other:?}"),
++        }
++    }
++}

@@ -5,6 +5,9 @@ upstream/
 streamcontroller/uk_ricey_SCRiceyStreamDeck/bin/
 streamcontroller/uk_ricey_SCRiceyStreamDeck/bundle/
 streamcontroller/pages/*.json
+opendeck/uk.ricey.sc-riceystreamdeck.sdPlugin/
+opendeck/profiles/
+dist/
 
 # Python caches
 **/__pycache__/
