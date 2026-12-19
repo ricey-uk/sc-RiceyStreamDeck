@@ -21,10 +21,10 @@ from src.backend.PluginManager.PluginBase import PluginBase
 from .actions import ACTION_CLASSES, open_browser_url
 from .bridge import StarDeckBridge
 from .metadata import (
+    ENCODER_ACTION_SPECS,
     KEYPAD_ACTION_SPECS,
-    MK2_PAGES,
     UPSTREAM_PLUGIN_UUID,
-    streamcontroller_page_name,
+    streamcontroller_page_for_profile,
 )
 
 DEMO_MODES: list[tuple[str, str]] = [
@@ -58,7 +58,12 @@ class SCRiceyStreamDeckPlugin(PluginBase):
 
         key_support = {
             Input.Key: ActionInputSupport.SUPPORTED,
-            Input.Dial: ActionInputSupport.UNTESTED,
+            Input.Dial: ActionInputSupport.UNSUPPORTED,
+            Input.Touchscreen: ActionInputSupport.UNSUPPORTED,
+        }
+        dial_support = {
+            Input.Key: ActionInputSupport.UNSUPPORTED,
+            Input.Dial: ActionInputSupport.SUPPORTED,
             Input.Touchscreen: ActionInputSupport.UNSUPPORTED,
         }
 
@@ -73,6 +78,21 @@ class SCRiceyStreamDeckPlugin(PluginBase):
                     action_name=display_name,
                     icon=self._make_action_icon(upstream_uuid),
                     action_support=key_support,
+                    description=description,
+                )
+            )
+
+        for suffix, short_id, display_name, description in ENCODER_ACTION_SPECS:
+            action_cls = ACTION_CLASSES[suffix]
+            upstream_uuid = f"{UPSTREAM_PLUGIN_UUID}.{short_id}"
+            self.add_action_holder(
+                ActionHolder(
+                    plugin_base=self,
+                    action_core=action_cls,
+                    action_id_suffix=suffix,
+                    action_name=display_name,
+                    icon=self._make_action_icon(upstream_uuid),
+                    action_support=dial_support,
                     description=description,
                 )
             )
@@ -128,15 +148,16 @@ class SCRiceyStreamDeckPlugin(PluginBase):
     # Automatic & button-driven page switching
     # ------------------------------------------------------------------
 
-    def _on_switch_page(self, _profile_name: str, page_index: int) -> None:
-        if 0 <= page_index < len(MK2_PAGES):
-            target_title = streamcontroller_page_name(MK2_PAGES[page_index])
-        else:
-            log.debug(f"[SC-RiceyStreamDeck] Ignoring out-of-range page index {page_index}")
+    def _on_switch_page(self, profile_name: str, page_index: int, device_id: str = "") -> None:
+        target_title = streamcontroller_page_for_profile(profile_name, page_index)
+        if not target_title:
+            log.debug(
+                f"[SC-RiceyStreamDeck] Ignoring out-of-range page index {page_index} for profile '{profile_name}'"
+            )
             return
-        GLib.idle_add(self._switch_page_on_main, target_title)
+        GLib.idle_add(self._switch_page_on_main, target_title, device_id)
 
-    def _switch_page_on_main(self, target_title: str) -> bool:
+    def _switch_page_on_main(self, target_title: str, device_id: str = "") -> bool:
         try:
             pages = gl.page_manager.get_pages()
             match_path: str | None = None
@@ -148,12 +169,25 @@ class SCRiceyStreamDeckPlugin(PluginBase):
             if match_path is None:
                 log.warning(
                     f"[SC-RiceyStreamDeck] Page '{target_title}' not found in StreamController. "
-                    "Run install.sh to install the generated MK.2 pages."
+                    "Run ./streamcontroller/install.sh to install generated deck pages."
                 )
                 return False
 
-            controllers = getattr(gl.deck_manager, "deck_controller", None) or []
-            for controller in controllers:
+            controllers = list(getattr(gl.deck_manager, "deck_controller", None) or [])
+            matched_controllers = []
+            if device_id and device_id != "sc-ricey-mk2-01":
+                for controller in controllers:
+                    deck = getattr(controller, "deck", None)
+                    serial = ""
+                    try:
+                        serial = str(deck.get_serial_number() or "").strip() if deck is not None else ""
+                    except Exception:
+                        pass
+                    if serial == device_id:
+                        matched_controllers.append(controller)
+            targets = matched_controllers or controllers
+
+            for controller in targets:
                 active = getattr(controller, "active_page", None)
                 active_path = getattr(active, "json_path", None) if active is not None else None
                 if active_path and os.path.abspath(active_path) == os.path.abspath(match_path):
@@ -277,7 +311,7 @@ class SCRiceyStreamDeckPlugin(PluginBase):
         # Auto page switching
         auto_sw = Adw.SwitchRow(
             title="Automatic Page Switching",
-            subtitle="Switch MK.2 pages automatically (Flight, Ship, On Foot, Mining, Salvage, Scanning)",
+            subtitle="Switch deck pages automatically based on live Star Citizen telemetry",
         )
         auto_sw.set_active(bool(st.get("auto_profile_switch", True)))
         auto_sw.connect(

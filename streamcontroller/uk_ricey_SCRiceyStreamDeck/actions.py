@@ -21,6 +21,7 @@ from src.backend.PluginManager.EventAssigner import EventAssigner
 
 from .metadata import (
     ANNUNCIATORS,
+    ENCODER_ACTION_SPECS,
     KEYPAD_ACTION_SPECS,
     MK2_PAGES,
     UPSTREAM_PLUGIN_UUID,
@@ -64,6 +65,7 @@ class StarDeckKeyAction(ActionCore):
     """Base ActionCore proxying one StreamController key to sc-streamdeck via StarDeckBridge."""
 
     upstream_short_id: str = "status"
+    controller_type: str = "Keypad"
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
@@ -101,7 +103,22 @@ class StarDeckKeyAction(ActionCore):
         coords = getattr(ident, "coords", None)
         if isinstance(coords, (tuple, list)) and len(coords) == 2:
             return int(coords[0]), int(coords[1])
+        index = getattr(ident, "index", None)
+        if isinstance(index, int):
+            return index, 0
         return 0, 0
+
+    def _get_device_id(self) -> str:
+        try:
+            dc = getattr(self, "deck_controller", None)
+            deck = getattr(dc, "deck", None) if dc is not None else None
+            if deck is not None:
+                serial = str(deck.get_serial_number() or "").strip()
+                if serial:
+                    return serial
+        except Exception:
+            pass
+        return "sc-ricey-mk2-01"
 
     def _sync_device_geometry(self) -> None:
         try:
@@ -112,16 +129,23 @@ class StarDeckKeyAction(ActionCore):
             rows, cols = deck.key_layout()
             serial = ""
             try:
-                serial = str(deck.get_serial_number() or "")
+                serial = str(deck.get_serial_number() or "").strip()
             except Exception:
                 pass
             name = ""
             try:
-                name = str(deck.deck_type() or "")
+                name = str(deck.deck_type() or "").strip()
+            except Exception:
+                pass
+            dials = 0
+            try:
+                dials = int(deck.dial_count() or 0)
             except Exception:
                 pass
             if serial or (cols and rows):
-                self.plugin_base.bridge.set_device_geometry(serial or "sc-ricey-mk2-01", name or "Stream Deck", cols, rows)
+                self.plugin_base.bridge.register_device(
+                    serial or "sc-ricey-mk2-01", name or "Stream Deck", cols, rows, dials=dials
+                )
         except Exception:
             pass
 
@@ -175,6 +199,7 @@ class StarDeckKeyAction(ActionCore):
         settings = dict(self.get_settings() or {})
         page = getattr(self, "page", None)
         page_id = str(getattr(page, "json_path", "") or id(page) if page is not None else "")
+        device_id = self._get_device_id()
         self._registered = True
         bridge.register_slot(
             context=self._context,
@@ -184,9 +209,10 @@ class StarDeckKeyAction(ActionCore):
             settings=settings,
             on_visual=self._on_bridge_visual,
             on_settings=self._on_bridge_settings,
-            controller="Keypad",
+            controller=self.controller_type,
             page_id=page_id,
             on_evicted=self._on_bridge_evicted,
+            device_id=device_id,
         )
 
     def _on_bridge_evicted(self) -> None:
@@ -423,15 +449,107 @@ class StarDeckKeyAction(ActionCore):
         return row
 
 
-def _make_action_class(suffix: str, short_id: str) -> type[StarDeckKeyAction]:
+class StarDeckDialAction(StarDeckKeyAction):
+    """Base ActionCore proxying one StreamController dial/encoder to sc-streamdeck."""
+
+    controller_type: str = "Encoder"
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.add_event_assigner(
+            EventAssigner(
+                id="dial-down",
+                ui_label="Dial Push",
+                default_events=[Input.Dial.Events.DOWN],
+                callback=self._on_dial_down,
+            )
+        )
+        self.add_event_assigner(
+            EventAssigner(
+                id="dial-up",
+                ui_label="Dial Release",
+                default_events=[Input.Dial.Events.UP],
+                callback=self._on_dial_up,
+            )
+        )
+        self.add_event_assigner(
+            EventAssigner(
+                id="dial-cw",
+                ui_label="Dial Turn CW",
+                default_events=[Input.Dial.Events.TURN_CW],
+                callback=self._on_dial_cw,
+            )
+        )
+        self.add_event_assigner(
+            EventAssigner(
+                id="dial-ccw",
+                ui_label="Dial Turn CCW",
+                default_events=[Input.Dial.Events.TURN_CCW],
+                callback=self._on_dial_ccw,
+            )
+        )
+        self.add_event_assigner(
+            EventAssigner(
+                id="dial-touch",
+                ui_label="Touchscreen Tap",
+                default_events=[Input.Dial.Events.SHORT_TOUCH_PRESS],
+                callback=self._on_touch_tap,
+            )
+        )
+
+    def _on_dial_down(self, _data: Any = None) -> None:
+        bridge = getattr(self.plugin_base, "bridge", None)
+        if bridge is None:
+            return
+        if not self._registered:
+            self._ensure_registered()
+        bridge.send_dial_down(self._context)
+
+    def _on_dial_up(self, _data: Any = None) -> None:
+        bridge = getattr(self.plugin_base, "bridge", None)
+        if bridge is not None and self._registered:
+            bridge.send_dial_up(self._context)
+
+    def _on_dial_cw(self, _data: Any = None) -> None:
+        bridge = getattr(self.plugin_base, "bridge", None)
+        if bridge is None:
+            return
+        if not self._registered:
+            self._ensure_registered()
+        bridge.send_dial_rotate(self._context, 1)
+
+    def _on_dial_ccw(self, _data: Any = None) -> None:
+        bridge = getattr(self.plugin_base, "bridge", None)
+        if bridge is None:
+            return
+        if not self._registered:
+            self._ensure_registered()
+        bridge.send_dial_rotate(self._context, -1)
+
+    def _on_touch_tap(self, _data: Any = None) -> None:
+        bridge = getattr(self.plugin_base, "bridge", None)
+        if bridge is None:
+            return
+        if not self._registered:
+            self._ensure_registered()
+        bridge.send_touch_tap(self._context)
+
+
+def _make_action_class(suffix: str, short_id: str, base: type[StarDeckKeyAction] = StarDeckKeyAction) -> type[StarDeckKeyAction]:
     return type(
         f"{suffix}Action",
-        (StarDeckKeyAction,),
+        (base,),
         {"upstream_short_id": short_id},
     )
 
 
 ACTION_CLASSES: dict[str, type[StarDeckKeyAction]] = {
-    suffix: _make_action_class(suffix, short_id)
-    for suffix, short_id, _, _ in KEYPAD_ACTION_SPECS
+    **{
+        suffix: _make_action_class(suffix, short_id, StarDeckKeyAction)
+        for suffix, short_id, _, _ in KEYPAD_ACTION_SPECS
+    },
+    **{
+        suffix: _make_action_class(suffix, short_id, StarDeckDialAction)
+        for suffix, short_id, _, _ in ENCODER_ACTION_SPECS
+    },
 }

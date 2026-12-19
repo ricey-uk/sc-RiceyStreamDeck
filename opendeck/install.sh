@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_NAME="uk.ricey.sc-riceystreamdeck.sdPlugin"
 PLUGIN_SRC="$SCRIPT_DIR/$PLUGIN_NAME"
-PROFILES_SRC="$SCRIPT_DIR/profiles/SC-RiceyStreamDeck"
+PROFILES_ROOT_SRC="$SCRIPT_DIR/profiles"
 
 if [[ ! -x "$PLUGIN_SRC/sc-streamdeck" || ! -f "$PLUGIN_SRC/manifest.json" ]]; then
   echo "Error: OpenDeck plugin bundle missing. Run ./build.sh first." >&2
@@ -13,6 +13,7 @@ fi
 
 CONFIG_OVERRIDE=""
 DEVICE_OVERRIDE=""
+MODEL_OVERRIDE="auto"
 SKIP_PROFILES=0
 
 while [[ $# -gt 0 ]]; do
@@ -25,15 +26,20 @@ while [[ $# -gt 0 ]]; do
       DEVICE_OVERRIDE="${2:-}"
       shift 2
       ;;
+    --model)
+      MODEL_OVERRIDE="${2:-}"
+      shift 2
+      ;;
     --plugin-only)
       SKIP_PROFILES=1
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--config <opendeck-config-dir>] [--device <device-id>] [--plugin-only]"
+      echo "Usage: $0 [--config <opendeck-config-dir>] [--device <device-id>] [--model <auto|mk2|mini|xl|plus|neo|plus-xl|galleon|virtual|mobile>] [--plugin-only]"
       echo "  --config       Override OpenDeck config directory (default: auto-detected)"
-      echo "  --device       Install MK.2 profiles for a specific OpenDeck device ID (e.g. sd-DL30K1A71297)"
-      echo "  --plugin-only  Install the .sdPlugin bundle without copying MK.2 profiles"
+      echo "  --device       Install profiles for a specific OpenDeck device ID (e.g. sd-DL30K1A71297)"
+      echo "  --model        Stream Deck model (default: auto-detected from each device's Default.json)"
+      echo "  --plugin-only  Install the .sdPlugin bundle without copying profiles"
       exit 0
       ;;
     *)
@@ -42,6 +48,21 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+case "$MODEL_OVERRIDE" in
+  auto|mk2|mini|xl|mobile|plus|neo|virtual|galleon|plus-xl) ;;
+  *)
+    echo "Error: unsupported --model '$MODEL_OVERRIDE'. Expected one of: auto, mk2, mini, xl, mobile, plus, neo, virtual, galleon, plus-xl" >&2
+    exit 1
+    ;;
+esac
+
+if [[ -n "$DEVICE_OVERRIDE" ]]; then
+  if [[ "$DEVICE_OVERRIDE" == *"/"* || "$DEVICE_OVERRIDE" == *"\\"* || "$DEVICE_OVERRIDE" == *".."* ]]; then
+    echo "Error: invalid --device '$DEVICE_OVERRIDE' (must be a single device folder name)" >&2
+    exit 1
+  fi
+fi
 
 detect_config_dir() {
   if [[ -n "$CONFIG_OVERRIDE" ]]; then
@@ -63,6 +84,46 @@ detect_config_dir() {
   echo "$xdg/opendeck"
 }
 
+detect_device_model() {
+  local dev_dir="$1"
+  if [[ "$MODEL_OVERRIDE" != "auto" ]]; then
+    echo "$MODEL_OVERRIDE"
+    return
+  fi
+  python3 - "$dev_dir" <<'PY'
+import glob, json, os, sys
+
+dev_dir = sys.argv[1]
+candidates = [os.path.join(dev_dir, "Default.json")] + sorted(glob.glob(os.path.join(dev_dir, "*.json")))
+for path in candidates:
+    if not os.path.isfile(path):
+        continue
+    try:
+        data = json.load(open(path, "r", encoding="utf-8"))
+    except Exception:
+        continue
+    if not isinstance(data, dict):
+        continue
+    keys = len(data.get("keys") or [])
+    sliders = len(data.get("sliders") or [])
+    mapping = {
+        (15, 0): "mk2",
+        (6, 0): "mini",
+        (32, 0): "xl",
+        (8, 4): "plus",
+        (10, 0): "neo",
+        (8, 0): "neo",
+        (36, 6): "plus-xl",
+        (12, 4): "galleon",
+        (12, 0): "virtual",
+    }
+    if (keys, sliders) in mapping:
+        print(mapping[(keys, sliders)])
+        raise SystemExit(0)
+print("mk2")
+PY
+}
+
 OPENDECK_CFG="$(detect_config_dir)"
 PLUGINS_DST="$OPENDECK_CFG/plugins"
 PLUGIN_DST="$PLUGINS_DST/$PLUGIN_NAME"
@@ -74,16 +135,24 @@ cp -a "$PLUGIN_SRC" "$PLUGIN_DST"
 echo "Installed SC-RiceyStreamDeck OpenDeck plugin to:"
 echo "  Plugin:   $PLUGIN_DST"
 
-if [[ "$SKIP_PROFILES" -eq 0 && -d "$PROFILES_SRC" ]]; then
+if [[ "$SKIP_PROFILES" -eq 0 && -d "$PROFILES_ROOT_SRC" ]]; then
   PROFILES_ROOT="$OPENDECK_CFG/profiles"
   installed_any=0
 
   install_for_device() {
     local dev_dir="$1"
+    local model
+    model="$(detect_device_model "$dev_dir")"
+    local src="$PROFILES_ROOT_SRC/$model/SC-RiceyStreamDeck"
+    if [[ ! -d "$src" ]]; then
+      echo "Warning: generated profiles for model '$model' not found at $src; run ./build.sh first." >&2
+      return
+    fi
     local dst="$dev_dir/SC-RiceyStreamDeck"
     mkdir -p "$dst"
-    cp "$PROFILES_SRC"/*.json "$dst/"
-    echo "  Profiles: $dst/{Auto,Flight,Ship,On Foot,Social,Mining,Salvage,Scanning}.json"
+    rm -f "$dst"/*.json
+    cp "$src"/*.json "$dst/"
+    echo "  Profiles: $dst (model: $model)"
     installed_any=1
   }
 
@@ -103,11 +172,11 @@ if [[ "$SKIP_PROFILES" -eq 0 && -d "$PROFILES_SRC" ]]; then
     echo "Note: No OpenDeck device folders found under $PROFILES_ROOT yet."
     echo "      Launch OpenDeck once with your Stream Deck attached, then re-run:"
     echo "        ./opendeck/install.sh"
-    echo "      (or pass --device <your-device-id>)."
+    echo "      (or pass --device <your-device-id> --model <mk2|mini|xl|plus|neo|plus-xl|galleon|virtual|mobile>)."
   fi
 fi
 
 echo ""
 echo "Restart OpenDeck and select profile:"
-echo "  • 'SC-RiceyStreamDeck/Auto'   — full automatic + manual multi-page switching (all 7 MK.2 pages)"
-echo "  • 'SC-RiceyStreamDeck/Flight' — individual editable MK.2 pages with native Switch Profile buttons"
+echo "  • 'SC-RiceyStreamDeck/Auto'   — full automatic + manual multi-page switching for your Stream Deck"
+echo "  • 'SC-RiceyStreamDeck/Flight' — individual editable pages with native Switch Profile buttons"

@@ -1,0 +1,225 @@
+diff --git a/crates/sc-streamdeck/Cargo.toml b/crates/sc-streamdeck/Cargo.toml
+index 4df432f..9b97b2e 100644
+--- a/crates/sc-streamdeck/Cargo.toml
++++ b/crates/sc-streamdeck/Cargo.toml
+@@ -56,10 +56,14 @@ ttf-parser.workspace = true
+ serde.workspace = true
+ toml.workspace = true
+ 
+-# Windows only: the one platform the plugin injects keyboard input on (`src/press.rs`).
++# Windows: enigo keyboard injection (`src/press.rs`).
+ [target.'cfg(windows)'.dependencies]
+ enigo.workspace = true
+ 
++# Linux: /dev/uinput keyboard injection for shortcut keys (`src/press.rs`).
++[target.'cfg(target_os = "linux")'.dependencies]
++libc = "0.2"
++
+ [dev-dependencies]
+ sc-telemetry-mock.workspace = true
+ # `test-util` is what lets the tick, the 5 s staleness timer and the emit-rate valve be tested on a
+diff --git a/crates/sc-streamdeck/src/press.rs b/crates/sc-streamdeck/src/press.rs
+index 56d7ddb..14200f0 100644
+--- a/crates/sc-streamdeck/src/press.rs
++++ b/crates/sc-streamdeck/src/press.rs
+@@ -273,9 +273,198 @@ pub fn send(shortcut: &Shortcut) -> Result<(), String> {
+     result
+ }
+ 
+-#[cfg(not(windows))]
++#[cfg(target_os = "linux")]
++mod linux_uinput {
++    use std::fs::{File, OpenOptions};
++    use std::io::Write;
++    use std::os::fd::AsRawFd;
++    use std::sync::{Mutex, OnceLock};
++    use std::time::Duration;
++
++    use super::{Extended, Shortcut, Stroke, HOLD_MS};
++
++    const EV_SYN: u16 = 0x00;
++    const EV_KEY: u16 = 0x01;
++    const SYN_REPORT: u16 = 0x00;
++    const BUS_USB: u16 = 0x03;
++    const MAX_EVDEV_KEY: u16 = 248;
++
++    const UI_DEV_CREATE: libc::c_ulong = 0x5501;
++    const UI_DEV_DESTROY: libc::c_ulong = 0x5502;
++    const UI_DEV_SETUP: libc::c_ulong = 0x405c_5503;
++    const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
++    const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
++
++    #[repr(C)]
++    struct InputId {
++        bustype: u16,
++        vendor: u16,
++        product: u16,
++        version: u16,
++    }
++
++    #[repr(C)]
++    struct UinputSetup {
++        id: InputId,
++        name: [u8; 80],
++        ff_effects_max: u32,
++    }
++
++    #[repr(C)]
++    struct InputEvent {
++        tv_sec: libc::time_t,
++        tv_usec: libc::suseconds_t,
++        r#type: u16,
++        code: u16,
++        value: i32,
++    }
++
++    struct UinputDevice {
++        file: File,
++    }
++
++    impl UinputDevice {
++        fn open() -> Result<Self, String> {
++            let file = OpenOptions::new()
++                .write(true)
++                .open("/dev/uinput")
++                .map_err(|e| format!("failed to open /dev/uinput: {e}"))?;
++            let fd = file.as_raw_fd();
++
++            unsafe {
++                if libc::ioctl(fd, UI_SET_EVBIT, EV_KEY as libc::c_int) < 0 {
++                    return Err("uinput UI_SET_EVBIT(EV_KEY) failed".to_owned());
++                }
++                for code in 1..=MAX_EVDEV_KEY {
++                    if libc::ioctl(fd, UI_SET_KEYBIT, code as libc::c_int) < 0 {
++                        return Err(format!("uinput UI_SET_KEYBIT({code}) failed"));
++                    }
++                }
++                let mut setup = UinputSetup {
++                    id: InputId {
++                        bustype: BUS_USB,
++                        vendor: 0x1209,
++                        product: 0x5c02,
++                        version: 1,
++                    },
++                    name: [0u8; 80],
++                    ff_effects_max: 0,
++                };
++                let label = b"SC-RiceyStreamDeck Virtual Keyboard";
++                setup.name[..label.len()].copy_from_slice(label);
++                if libc::ioctl(fd, UI_DEV_SETUP, &setup) < 0 {
++                    return Err("uinput UI_DEV_SETUP failed".to_owned());
++                }
++                if libc::ioctl(fd, UI_DEV_CREATE) < 0 {
++                    return Err("uinput UI_DEV_CREATE failed".to_owned());
++                }
++            }
++            // Give libinput/Wayland a moment to register the new virtual keyboard once on startup.
++            std::thread::sleep(Duration::from_millis(180));
++            Ok(Self { file })
++        }
++
++        fn write_event(&mut self, r#type: u16, code: u16, value: i32) -> Result<(), String> {
++            let ev = InputEvent {
++                tv_sec: 0,
++                tv_usec: 0,
++                r#type,
++                code,
++                value,
++            };
++            let bytes = unsafe {
++                std::slice::from_raw_parts(
++                    (&raw const ev).cast::<u8>(),
++                    std::mem::size_of::<InputEvent>(),
++                )
++            };
++            self.file
++                .write_all(bytes)
++                .map_err(|e| format!("uinput write failed: {e}"))
++        }
++
++        fn emit_key(&mut self, code: u16, pressed: bool) -> Result<(), String> {
++            if code == 0 || code > MAX_EVDEV_KEY {
++                return Err(format!("evdev key code {code} out of supported range"));
++            }
++            self.write_event(EV_KEY, code, i32::from(pressed))?;
++            self.write_event(EV_SYN, SYN_REPORT, 0)
++        }
++    }
++
++    impl Drop for UinputDevice {
++        fn drop(&mut self) {
++            unsafe {
++                let _ = libc::ioctl(self.file.as_raw_fd(), UI_DEV_DESTROY);
++            }
++        }
++    }
++
++    fn stroke_to_evdev(stroke: Stroke) -> u16 {
++        match stroke {
++            Stroke::Scan(code) => code,
++            Stroke::Extended(ext) => match ext {
++                Extended::Up => 103,
++                Extended::Down => 108,
++                Extended::Left => 105,
++                Extended::Right => 106,
++                Extended::Insert => 110,
++                Extended::Delete => 111,
++                Extended::Home => 102,
++                Extended::End => 107,
++                Extended::PageUp => 104,
++                Extended::PageDown => 109,
++                Extended::RightCtrl => 97,
++                Extended::RightAlt => 100,
++            },
++        }
++    }
++
++    static DEVICE: OnceLock<Mutex<Option<UinputDevice>>> = OnceLock::new();
++
++    pub fn send(shortcut: &Shortcut) -> Result<(), String> {
++        let mutex = DEVICE.get_or_init(|| Mutex::new(None));
++        let mut guard = mutex
++            .lock()
++            .map_err(|_| "uinput device mutex poisoned".to_owned())?;
++        if guard.is_none() {
++            *guard = Some(UinputDevice::open()?);
++        }
++        let dev = guard
++            .as_mut()
++            .ok_or_else(|| "uinput device unavailable".to_owned())?;
++
++        for &modifier in &shortcut.modifiers {
++            dev.emit_key(stroke_to_evdev(modifier), true)?;
++        }
++        if !shortcut.modifiers.is_empty() {
++            std::thread::sleep(Duration::from_millis(15));
++        }
++
++        let key_code = stroke_to_evdev(shortcut.key);
++        let result = dev.emit_key(key_code, true).and_then(|()| {
++            std::thread::sleep(Duration::from_millis(HOLD_MS));
++            dev.emit_key(key_code, false)
++        });
++
++        if !shortcut.modifiers.is_empty() {
++            std::thread::sleep(Duration::from_millis(15));
++            for &modifier in shortcut.modifiers.iter().rev() {
++                let _ = dev.emit_key(stroke_to_evdev(modifier), false);
++            }
++        }
++        result
++    }
++}
++
++#[cfg(target_os = "linux")]
++pub fn send(shortcut: &Shortcut) -> Result<(), String> {
++    linux_uinput::send(shortcut)
++}
++
++#[cfg(not(any(windows, target_os = "linux")))]
+ pub fn send(_shortcut: &Shortcut) -> Result<(), String> {
+-    Err("keyboard shortcuts are only sent on Windows".to_owned())
++    Err("keyboard shortcuts are not supported on this platform".to_owned())
+ }
+ 
+ #[cfg(test)]

@@ -35,7 +35,7 @@ for arg in "$@"; do
 done
 
 apply_patches() {
-  echo "==> Applying Linux, SC 4.x & MK.2 patches..."
+  echo "==> Applying Linux, MK.2 legibility & OpenDeck patches..."
   shopt -s nullglob
   local patches=("$PATCHES_DIR"/*.patch)
   if [[ "${#patches[@]}" -eq 0 ]]; then
@@ -117,12 +117,14 @@ if [[ -f "$UPSTREAM/NOTICE" ]]; then
   cp "$UPSTREAM/NOTICE" "$BUNDLE_DST/NOTICE"
 fi
 
-echo "==> Generating StreamController MK.2 (5x3) pages..."
+echo "==> Generating StreamController pages for all Stream Deck models..."
+rm -rf "$ROOT_DIR/streamcontroller/pages"
 python3 "$ROOT_DIR/tools/generate_pages.py" \
-  --profile "$BUNDLE_DST/profiles/StarDeck MK2.streamDeckProfile" \
+  --all \
+  --profiles-dir "$BUNDLE_DST/profiles" \
   --out "$ROOT_DIR/streamcontroller/pages"
 
-echo "==> Packaging OpenDeck Linux plugin bundle & MK.2 profiles..."
+echo "==> Packaging OpenDeck Linux plugin bundle & all Stream Deck profiles..."
 OPENDECK_PLUGIN_DIR="$ROOT_DIR/opendeck/uk.ricey.sc-riceystreamdeck.sdPlugin"
 python3 "$ROOT_DIR/tools/package_opendeck.py" \
   --bundle "$BUNDLE_SRC" \
@@ -132,12 +134,14 @@ python3 "$ROOT_DIR/tools/package_opendeck.py" \
   --out-dir "$OPENDECK_PLUGIN_DIR" \
   --out-archive "$ROOT_DIR/dist/SC-RiceyStreamDeck.streamDeckPlugin"
 
+rm -rf "$ROOT_DIR/opendeck/profiles"
 python3 "$ROOT_DIR/tools/generate_opendeck_profiles.py" \
-  --profile "$BUNDLE_DST/profiles/StarDeck MK2.streamDeckProfile" \
+  --all \
+  --profiles-dir "$BUNDLE_DST/profiles" \
   --plugin-dir "$OPENDECK_PLUGIN_DIR" \
   --out "$ROOT_DIR/opendeck/profiles"
 
 echo ""
 echo "Build complete!"
-echo "  StreamController: ./streamcontroller/install.sh"
-echo "  OpenDeck:         ./opendeck/install.sh  (or import dist/SC-RiceyStreamDeck.streamDeckPlugin)"
+echo "  StreamController: ./streamcontroller/install.sh [--deck all|mk2|mini|xl|plus|neo|plus-xl|galleon|virtual|mobile]"
+echo "  OpenDeck:         ./opendeck/install.sh [--model auto|mk2|mini|xl|plus|neo|plus-xl|galleon|virtual|mobile]"

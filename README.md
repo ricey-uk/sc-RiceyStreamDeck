@@ -1,6 +1,6 @@
 # SC-RiceyStreamDeck
 
-An unofficial Linux **OpenDeck** and **StreamController 1.5+** plugin that runs the native Rust telemetry rendering engine from [cig-oss/sc-stardeck-plugin](https://github.com/cig-oss/sc-stardeck-plugin) (`v1.0.1`) on Linux (targeting the 15-key Stream Deck MK.2 / Original, plus full dial/encoder support in OpenDeck).
+An unofficial Linux **OpenDeck** and **StreamController 1.5+** plugin that runs the native Rust telemetry rendering engine from [cig-oss/sc-stardeck-plugin](https://github.com/cig-oss/sc-stardeck-plugin) (`v1.0.1`) for **Star Citizen 5.0+ LIVE** across **all Stream Deck models** (MK.2 / Original, Mini, XL, Stream Deck +, Neo, + XL, Mobile, Galleon 100 SD, and Virtual Stream Deck — including full dial/encoder support).
 
 > **Disclaimer:** This project is unofficial and independent. It is neither endorsed nor supported by Roberts Space Industries or Cloud Imperium Games. See [Licenses & trademarks](#licenses--trademarks) below for full legal details.
 
@@ -39,20 +39,7 @@ Verify Rust is `1.95.0` or newer:
 rustc --version
 ```
 
-### Step 2: Allow `/dev/uinput` access (for Star Citizen 4.x button presses)
-
-On Star Citizen 4.x LIVE, the game's gRPC server streams live telemetry but does not yet expose 5.0's `TriggerGameAction` RPC, so button presses fall back to a virtual Linux keyboard via `/dev/uinput`. Grant your user access once:
-
-```bash
-sudo usermod -aG input "$USER"
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/99-uinput-sc-ricey.rules
-sudo udevadm control --reload-rules
-sudo udevadm trigger /dev/uinput
-```
-
-**Log out and log back in** (or reboot) so the `input` group takes effect.
-
-### Step 3: Enable Star Citizen telemetry
+### Step 2: Enable Star Citizen telemetry
 
 1. Open (or create) `user.cfg` inside your Star Citizen `LIVE` (or `PTU`) folder — for example `~/Games/star-citizen/drive_c/Program Files/Roberts Space Industries/StarCitizen/LIVE/user.cfg` — and add:
    ```ini
@@ -63,11 +50,22 @@ sudo udevadm trigger /dev/uinput
    ```ini
    server.game.telemetry.debug.displayinfo = 1
    ```
-2. If you launch Star Citizen with LUG-Helper (`sc-launch.sh`) or Lutris, make sure the gRPC environment variable is exported:
+2. If you launch Star Citizen with LUG-Helper (`sc-launch.sh`) or Lutris, ensure the gRPC environment variable is exported if your launcher script requires it:
    ```bash
    export GRPC_CLIENT_SERVER_ENABLED=true
    ```
-3. *(Star Citizen 5.0+ / passphrase-protected builds)*: `SC-RiceyStreamDeck` automatically reads your passphrase from `attributes.xml` inside `~/Games/star-citizen` (or other standard Wine/LUG/Lutris prefixes). You can also paste it manually from Star Citizen **Options → Comms** inside the plugin's settings panel.
+3. `SC-RiceyStreamDeck` automatically reads your telemetry passphrase from `attributes.xml` inside `~/Games/star-citizen` (and other standard Wine/LUG/Lutris prefixes). You can also paste it manually from Star Citizen **Options → Comms** inside the plugin's settings panel.
+
+### Step 3 *(Optional)*: Allow `/dev/uinput` access for custom keyboard shortcuts
+
+All Star Citizen 5.0 game actions fire natively over gRPC (`TriggerGameAction`) without needing `/dev/uinput`. If you also use custom **Keyboard Shortcut** bindings on gauges/keys (such as the On Foot Health key's medpen `v` shortcut), grant your user `/dev/uinput` write access once and log out/back in:
+
+```bash
+sudo usermod -aG input "$USER"
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/99-uinput-sc-ricey.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger /dev/uinput
+```
 
 ### Step 4: Clone and build
 
@@ -77,7 +75,7 @@ cd sc-RiceyStreamDeck
 ./build.sh
 ```
 
-`./build.sh` automatically fetches `cig-oss/sc-stardeck-plugin` (`v1.0.1`) into the gitignored `upstream/` folder, applies the Linux/4.x/OpenDeck patches in `patches/`, compiles the native Linux `sc-streamdeck` binary, generates the artwork & profiles, and stages **both** OpenDeck and StreamController bundles. *(The first build takes a few minutes while Cargo compiles dependencies; subsequent builds are fast.)*
+`./build.sh` automatically fetches `cig-oss/sc-stardeck-plugin` (`v1.0.1`) into the gitignored `upstream/` folder, applies the Linux & OpenDeck patches in `patches/`, compiles the native Linux `sc-streamdeck` binary, generates artwork & profiles for **all 9 Stream Deck models**, and stages **both** OpenDeck and StreamController targets. *(The first build takes a few minutes while Cargo compiles dependencies; subsequent builds are fast.)*
 
 ### Step 5: Install into OpenDeck and/or StreamController
 
@@ -88,25 +86,35 @@ cd sc-RiceyStreamDeck
    ```bash
    ./opendeck/install.sh
    ```
-   *(You can also import `dist/SC-RiceyStreamDeck.streamDeckPlugin` directly in OpenDeck's plugin manager, or pass `--device <device-id>` / `--config <dir>` if you use a custom OpenDeck path.)*
+   The installer automatically detects each attached Stream Deck model (`mk2`, `mini`, `xl`, `plus`, `neo`, `plus-xl`, `galleon`, `virtual`) from its OpenDeck `Default.json` layout and installs the matching profiles (including encoder/dial layouts for `+`, `+ XL`, and `Galleon`). You can also override the model or target device explicitly:
+   ```bash
+   ./opendeck/install.sh --model xl
+   ./opendeck/install.sh --device <your-device-id> --model plus
+   ```
+   *(You can also import `dist/SC-RiceyStreamDeck.streamDeckPlugin` directly in OpenDeck's plugin manager.)*
 3. **Restart OpenDeck** and select a profile from the dropdown:
-   - **`SC-RiceyStreamDeck/Auto`** *(recommended)* — 15 dynamic `Auto Page Slot` keys that **automatically switch** between **Flight, Ship, On Foot, Social, Mining, Salvage, and Scanning** based on live Star Citizen telemetry (and also switch manually with the bottom-row Page Nav key). Click any key in OpenDeck to open Global Plugin Settings (passphrase, demo mode, auto-switch rules, themes).
-   - **`SC-RiceyStreamDeck/Flight`** *(plus `Ship`, `On Foot`, `Social`, `Mining`, `Salvage`, `Scanning`)* — 7 individually editable static profiles where every button is a standalone action you can customise in OpenDeck's Property Inspector, using OpenDeck's built-in Starter Pack **Switch Profile** key on `(3,2)`. *(Note: automatic context switching only runs on `SC-RiceyStreamDeck/Auto`.)*
+   - **`SC-RiceyStreamDeck/Auto`** *(recommended)* — dynamic `Auto Page Slot` keys (and dials on `+` / `+ XL` / `Galleon`) that **automatically switch** pages based on live Star Citizen telemetry (**Flight, Ship, Ship Weapons, Ship IFCS, On Foot, Social, Mining, Salvage, Scanning** depending on your deck model) and also switch manually via Page Nav keys. Click any key in OpenDeck to open Global Plugin Settings (passphrase, demo mode, auto-switch rules, themes).
+   - **`SC-RiceyStreamDeck/Flight`** *(plus your model's other pages)* — individually editable static profiles where every button and dial is a standalone action configurable in OpenDeck's Property Inspector, using OpenDeck's built-in Starter Pack **Switch Profile** buttons. *(Note: automatic context switching only runs on `SC-RiceyStreamDeck/Auto`.)*
 
 #### Option B: StreamController 1.5+ (Flatpak or native)
 
-1. Run the StreamController installer:
+1. Run the StreamController installer (installs pages for all Stream Deck models by default, or filter to one model with `--deck`):
    ```bash
    ./streamcontroller/install.sh
+   # or install pages for a single model only:
+   ./streamcontroller/install.sh --deck xl
    ```
-2. **Restart StreamController** and select **`SC-RiceyStreamDeck - Flight`** on your Stream Deck MK.2.
+2. **Restart StreamController** and select your deck's Flight page:
+   - **MK.2 / Original:** `SC-RiceyStreamDeck - Flight`
+   - **XL:** `SC-RiceyStreamDeck XL - Flight`
+   - **Mini / Plus / Neo / Plus XL / Galleon / Virtual / Mobile:** `SC-RiceyStreamDeck <Model> - Flight`
 
 ### Step 6: Test without launching Star Citizen (Demo Mode)
 
 - **OpenDeck:** Click any key on `SC-RiceyStreamDeck/Auto` (or any static page) to open its Property Inspector, scroll to **Demo Mode**, and enable **Fake Telemetry Data**.
 - **StreamController:** Open **Plugin Settings → SC-RiceyStreamDeck** and set **Demo Mode** to **Fake Telemetry Data**.
 
-All gauges, bars, annunciators, and flight instruments will animate immediately. Turn Demo Mode back **Off** before flying live.
+All gauges, bars, annunciators, flight instruments, and encoder strips will animate immediately. Turn Demo Mode back **Off** before flying live.
 
 ### Updating later
 
@@ -126,41 +134,40 @@ Useful `./build.sh` flags:
 
 ---
 
-## Customising 4.x fallback keybinds
+## Supported Stream Deck Models
 
-Built-in defaults cover standard Star Citizen flight, ship, on-foot, mining, and salvage binds (landing gear `N`, ping `Tab`, coupled `C`, lights `L`, power `U`/`I`/`O`/`P`, doors `RAlt+O`, locks `RAlt+L`, ATC `LAlt+N`, quantum/master mode `B`, mobiGlas `F1`, starmap `F2`, flashlight `T`, etc.). To override or add any action (for example `v_operator_mode_cycle_forward` or emotes), create `~/.config/sc-ricey-streamdeck/keymap.json`:
-
-```json
-{
-  "v_toggle_landing_system": "N",
-  "v_invoke_ping": { "keys": "Tab", "hold_ms": 300 },
-  "v_operator_mode_cycle_forward": "F4"
-}
-```
-
-Changes are reloaded automatically without restarting OpenDeck or StreamController.
+| Model | Layout | Dials | Pages |
+|---|---|---|---|
+| Stream Deck MK.2 / Original (`mk2`) | 5×3 (15 keys) | — | Flight, Ship, On Foot, Social, Mining, Salvage, Scanning |
+| Stream Deck Mini (`mini`) | 3×2 (6 keys) | — | Flight, Ship, On Foot, Social, Mining, Salvage, Scanning |
+| Stream Deck XL (`xl`) | 8×4 (32 keys) | — | Flight, Ship, Ship Weapons, Ship IFCS, On Foot, Social, Mining, Salvage, Scanning |
+| Stream Deck + (`plus`) | 4×2 (8 keys) | 4 | Flight, On Foot, Mining, Salvage, Scanning |
+| Stream Deck Neo (`neo`) | 4×2 (8 keys + 2 touch + infobar) | — | Flight, Ship, On Foot, Social, Mining, Salvage, Scanning |
+| Stream Deck + XL (`plus-xl`) | 9×4 (36 keys) | 6 | Flight, Ship, Ship Weapons, Ship IFCS, On Foot, Social, Mining, Salvage, Scanning |
+| Galleon 100 SD (`galleon`) | 3×4 (12 keys) | 4 | Flight, Ship, On Foot, Social, Mining, Salvage, Scanning |
+| Virtual Stream Deck (`virtual`) | 3×4 (12 keys) | — | Flight, Ship, On Foot, Social, Mining, Salvage, Scanning |
+| Stream Deck Mobile (`mobile`) | 5×3 (15 keys) | — | Flight, Ship, On Foot, Social, Mining, Salvage, Scanning |
 
 ## How it works
 
 Instead of rewriting CIG's gauges, annunciators, flight instruments, and gRPC client — and without redistributing CIG's upstream source or art in Git — `SC-RiceyStreamDeck`:
-1. Fetches [cig-oss/sc-stardeck-plugin](https://github.com/cig-oss/sc-stardeck-plugin) (`v1.0.1`) locally during `./build.sh`, applies the 5 patches in `patches/`, compiles `sc-streamdeck` **natively for Linux**, and generates the official art/profile bundle via `xtask`.
-2. **For OpenDeck:** packages the native Linux binary + assets as a standard `.sdPlugin` bundle (`uk.ricey.sc-riceystreamdeck.sdPlugin` & `dist/SC-RiceyStreamDeck.streamDeckPlugin`) with `CodePathLin` and native `pi.html` Property Inspector support, plus both the **`Auto`** dynamic multi-page profile (full automatic + manual switching across all 7 MK.2 pages) and **7 individual editable MK.2 profiles** using OpenDeck's built-in Starter Pack `Switch Profile` button.
-3. **For StreamController 1.5+:** runs a zero-dependency Python plugin (`uk_ricey_SCRiceyStreamDeck`) hosting a loopback `sd-protocol` WebSocket server, native GTK4/Adwaita quick settings, local web inspector (`pi.html`), and 7 generated MK.2 pages with automatic context-aware page switching.
+1. Fetches [cig-oss/sc-stardeck-plugin](https://github.com/cig-oss/sc-stardeck-plugin) (`v1.0.1`) locally during `./build.sh`, applies the 4 patches in `patches/`, compiles `sc-streamdeck` **natively for Linux**, and generates the official art/profile bundle via `xtask`.
+2. **For OpenDeck:** packages the native Linux binary + assets as a standard `.sdPlugin` bundle (`uk.ricey.sc-riceystreamdeck.sdPlugin` & `dist/SC-RiceyStreamDeck.streamDeckPlugin`) with `CodePathLin` and native `pi.html` Property Inspector support, plus both the **`Auto`** dynamic multi-page profile (full automatic + manual switching across keys & dials) and individual editable profiles for all 9 Stream Deck models using OpenDeck's built-in Starter Pack `Switch Profile` button.
+3. **For StreamController 1.5+:** runs a zero-dependency Python plugin (`uk_ricey_SCRiceyStreamDeck`) hosting a loopback `sd-protocol` WebSocket server, native GTK4/Adwaita quick settings, local web inspector (`pi.html`), dial/encoder support, and generated pages for all 9 Stream Deck models with automatic multi-deck context-aware page switching.
 4. When running inside the StreamController **Flatpak**, spawns `sc-streamdeck` on the host via `flatpak-spawn --host --watch-bus` (avoiding glibc mismatches between host Arch/CachyOS and the Flatpak runtime, and letting `sc-streamdeck` inspect host processes).
 
 ## Patches applied to upstream (`patches/`)
 
-Five small patches are applied automatically by `./build.sh` on top of `cig-oss/sc-stardeck-plugin` `v1.0.1`:
+Four small patches are applied automatically by `./build.sh` on top of `cig-oss/sc-stardeck-plugin` `v1.0.1`:
 - **`0001-linux-wine-passphrase-discovery.patch`** (`crates/sc-streamdeck/src/game_install.rs`): `attributes.xml` lookup checks `SC_GAME_DIR` (optional setting) and common Wine/LUG/Lutris prefixes under `$HOME` (`~/Games/star-citizen/...`, `~/Games/StarCitizen/...`, `~/Games/rsi-launcher/...`, `~/.wine/...`), sorted by most recently modified profile.
-- **`0002-sc4x-telemetry-fallback.patch`** (`crates/sc-telemetry-client/src/stream.rs`): if `ListTriggerableActions` returns gRPC `UNIMPLEMENTED` (Star Citizen 4.x LIVE exposes `TelemetryStream` without 5.0's action RPCs), the client falls back cleanly to streaming live telemetry instead of staying `OFFLINE`.
-- **`0003-linux-uinput-and-4x-action-fallback.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/press.rs`, `src/keys/trigger.rs`): implements Linux shortcut injection via a persistent `/dev/uinput` virtual keyboard, and automatically falls back to sending Star Citizen's keybind when `TriggerGameAction` returns `UNIMPLEMENTED` on 4.x LIVE (on 5.0+, native `TriggerGameAction` runs first).
-- **`0004-mk2-72px-legibility-tuning.patch`** (`crates/sc-streamdeck/src/{keys,render}/...`, `xtask/src/art/action.rs`): boosts condensed font sizing, small-label stroke weight, and glyph padding for crisp readability on the Stream Deck MK.2's physical 72×72 LCD keys.
-- **`0005-opendeck-virtual-page-switching.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/lib.rs`, `src/deck.rs`, `src/profiles.rs`, `src/virtual_deck.rs`): adds the `Auto Page Slot` (`com.cloudimperiumgames.stardeck.auto-slot`) dynamic multi-page multiplexer so OpenDeck gets full automatic context-aware + manual page switching across all 7 MK.2 pages (since OpenDeck restricts `switchProfile` to its built-in Starter Pack).
+- **`0002-linux-uinput-shortcuts.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/press.rs`): implements Linux keyboard shortcut injection via a persistent `/dev/uinput` virtual keyboard for custom shortcut keys (e.g. Health key medpen shortcut).
+- **`0003-mk2-72px-legibility-tuning.patch`** (`crates/sc-streamdeck/src/{keys,render}/...`, `xtask/src/art/action.rs`): boosts condensed font sizing, small-label stroke weight, and glyph padding for crisp readability on 72×72 LCD keys.
+- **`0004-opendeck-virtual-page-switching.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/lib.rs`, `src/deck.rs`, `src/profiles.rs`, `src/virtual_deck.rs`): adds the `Auto Page Slot` (`com.cloudimperiumgames.stardeck.auto-slot`) dynamic multi-page multiplexer (supporting both Keypad and Encoder slots across all 9 Stream Deck models, resolving cross-profile switches by page name, and validating profile names/ZIP entry sizes) so OpenDeck gets full automatic context-aware + manual page switching.
 
 ## Pairing with SC-RiceyHUB (Optional)
 
 `SC-RiceyStreamDeck` is designed to run cleanly alongside **[SC-RiceyHUB](https://github.com/ricey-uk/sc-RiceyHUB)** (Glass-Cockpit MFD, Desktop GPWS Voice Audio, VKB HOSAS Studio, RS Signature Decoder, UEX 2.0 Trade Finder, `Game.log` Ops, Refinery Timers, and KDE Plasma Wayland Overlay):
-- Both tools connect concurrently to Star Citizen's local gRPC feed (`127.0.0.1:2942`) and use independent `/dev/uinput` virtual keyboards with no conflict.
+- Both tools connect concurrently to Star Citizen's local gRPC feed (`127.0.0.1:2942`) with no conflict.
 - Install `SC-RiceyHUB`'s lightweight **`SC-RiceyHUB Ops & Overlay`** StreamController plugin to drag **Wayland Overlay Toggle**, **Session aUEC/hr**, **Combat K/D**, and **Refinery Countdown / `READY!`** keys directly onto any `SC-RiceyStreamDeck` page.
 
 ## Tests
@@ -169,7 +176,7 @@ Five small patches are applied automatically by `./build.sh` on top of `cig-oss/
 python3 -m unittest discover -s tests
 ```
 
-These start the plugin's loopback servers and check that requests from other websites (wrong `Origin` or `Host`) are refused. They need `loguru` and `pillow`.
+The test suite verifies loopback HTTP/WebSocket origin & host enforcement, XSS escaping, symlink/path-traversal confinement, installer argument validation, all 9 Stream Deck model profiles, and telemetry page-name resolution. It requires `loguru` and `pillow`.
 
 ## Licenses & trademarks
 

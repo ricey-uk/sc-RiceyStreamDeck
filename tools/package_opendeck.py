@@ -49,13 +49,24 @@ def build_opendeck_manifest(upstream_manifest: dict[str, Any]) -> dict[str, Any]
                 "UUID": AUTO_SLOT_UUID,
                 "Name": "Auto Page Slot",
                 "Tooltip": (
-                    "Dynamic multi-page slot: automatically switches between Flight, Ship, "
-                    "On Foot, Social, Mining, Salvage, and Scanning pages inside OpenDeck."
+                    "Dynamic multi-page slot: automatically switches between Star Citizen pages "
+                    "for your Stream Deck model inside OpenDeck."
                 ),
                 "Icon": "imgs/actions/page-nav",
-                "Controllers": ["Keypad"],
+                "Controllers": ["Keypad", "Encoder"],
                 "SupportedInMultiActions": False,
                 "DisableAutomaticStates": True,
+                "Encoder": {
+                    "layout": "layouts/instruments.json",
+                    "Icon": "imgs/key/encoder-instruments",
+                    "StackColor": "#4a5f6d",
+                    "TriggerDescription": {
+                        "Push": "Activate / cycle dial",
+                        "Rotate": "Adjust / cycle dial",
+                        "Touch": "Tap dial strip",
+                        "LongTouch": "Reset dial",
+                    },
+                },
                 "States": auto_states,
             }
         )

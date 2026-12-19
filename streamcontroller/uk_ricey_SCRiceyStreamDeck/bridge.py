@@ -29,6 +29,7 @@ from .metadata import (
     BundleMetadata,
     UPSTREAM_PLUGIN_UUID,
     UPSTREAM_PROFILE_NAME_MK2,
+    detect_device_type,
 )
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -268,6 +269,7 @@ class _WSConnection:
 class SlotState:
     context: str
     action_uuid: str
+    device_id: str = "sc-ricey-mk2-01"
     controller: str = "Keypad"
     column: int = 0
     row: int = 0
@@ -301,7 +303,7 @@ class StarDeckBridge:
         plugin_dir: str,
         get_global_settings: Callable[[], dict[str, Any]],
         save_global_settings: Callable[[dict[str, Any]], None],
-        on_switch_page: Callable[[str, int], None] | None = None,
+        on_switch_page: Callable[..., None] | None = None,
         on_status_change: Callable[[], None] | None = None,
     ):
         self.plugin_dir = plugin_dir
@@ -332,11 +334,13 @@ class StarDeckBridge:
         self._file_image_cache: dict[str, Image.Image] = {}
         self._recent_logs: deque[str] = deque(maxlen=200)
 
-        self._device_id: str = "sc-ricey-mk2-01"
+        self._default_device_id: str = "sc-ricey-mk2-01"
+        self._device_id: str = self._default_device_id
         self._device_name: str = "Stream Deck MK.2"
         self._device_type: int = 0  # MK.2
         self._device_columns: int = 5
         self._device_rows: int = 3
+        self._devices: dict[str, dict[str, Any]] = {}
         self._last_error: str = ""
 
         self._ws_thread: threading.Thread | None = None
@@ -452,7 +456,7 @@ class StarDeckBridge:
         return f"http://127.0.0.1:{self._http_port}"
 
     def inspector_url_for(self, context: str) -> str:
-        return f"{self.inspector_base_url}/propertyinspector/inspector.html?context={context}"
+        return f"{self.inspector_base_url}/propertyinspector/inspector.html?context={quote(context, safe='')}"
 
     def global_inspector_url(self) -> str:
         return f"{self.inspector_base_url}/propertyinspector/inspector.html?context=__global__"
@@ -479,21 +483,83 @@ class StarDeckBridge:
     # Device registration info
     # ------------------------------------------------------------------
 
-    def set_device_geometry(self, device_id: str, name: str, columns: int, rows: int) -> None:
+    def register_device(
+        self, device_id: str, name: str, columns: int, rows: int, dials: int = 0
+    ) -> None:
+        dev_id = (device_id or "").strip() or self._default_device_id
+        cols = max(1, int(columns or 5))
+        rws = max(1, int(rows or 3))
+        dial_cnt = max(0, int(dials or 0))
+        dev_name = (name or "").strip() or "Stream Deck"
+        dev_type = detect_device_type(dev_name, cols, rws, dial_cnt)
+
+        info = {
+            "id": dev_id,
+            "name": dev_name,
+            "size": {"columns": cols, "rows": rws},
+            "type": dev_type,
+        }
+
+        disconnect_placeholder = False
+        announce = False
         with self._lock:
-            self._device_id = device_id or self._device_id
-            self._device_name = name or self._device_name
-            self._device_columns = max(1, int(columns or 5))
-            self._device_rows = max(1, int(rows or 3))
-            # Match MK.2 (0), Mini (1), XL (2), Neo (9), Plus (7)
-            if (self._device_columns, self._device_rows) == (8, 4):
-                self._device_type = 2
-            elif (self._device_columns, self._device_rows) == (3, 2):
-                self._device_type = 1
-            elif (self._device_columns, self._device_rows) == (4, 2):
-                self._device_type = 7
-            else:
-                self._device_type = 0
+            prev = self._devices.get(dev_id)
+            changed = (
+                prev is None
+                or prev["type"] != dev_type
+                or prev["size"] != info["size"]
+                or prev["name"] != dev_name
+            )
+            if dev_id != self._default_device_id and self._default_device_id in self._devices:
+                self._devices.pop(self._default_device_id, None)
+                disconnect_placeholder = True
+            self._devices[dev_id] = info
+            self._device_id = dev_id
+            self._device_name = dev_name
+            self._device_columns = cols
+            self._device_rows = rws
+            self._device_type = dev_type
+            announce = changed and self._plugin_ws is not None and self._plugin_registered
+
+        if disconnect_placeholder and self._plugin_ws is not None and self._plugin_registered:
+            self._send_to_plugin(
+                {"event": "deviceDidDisconnect", "device": self._default_device_id}
+            )
+        if announce:
+            if prev is not None and prev["type"] != dev_type:
+                self._send_to_plugin({"event": "deviceDidDisconnect", "device": dev_id})
+            self._send_to_plugin(
+                {
+                    "event": "deviceDidConnect",
+                    "device": dev_id,
+                    "deviceInfo": {
+                        "name": dev_name,
+                        "size": {"columns": cols, "rows": rws},
+                        "type": dev_type,
+                    },
+                }
+            )
+            self.push_global_settings()
+
+    def set_device_geometry(
+        self, device_id: str, name: str, columns: int, rows: int, dials: int = 0
+    ) -> None:
+        self.register_device(device_id, name, columns, rows, dials=dials)
+
+    def _active_devices_list(self) -> list[dict[str, Any]]:
+        if self._devices:
+            return [dict(d) for d in self._devices.values()]
+        return [
+            {
+                "id": self._device_id,
+                "name": self._device_name,
+                "size": {
+                    "columns": self._device_columns,
+                    "rows": self._device_rows,
+                },
+                "type": self._device_type,
+            }
+        ]
 
     def _registration_info(self) -> dict[str, Any]:
         with self._lock:
@@ -519,17 +585,7 @@ class StarDeckBridge:
                     "highlightColor": "#0078ff",
                     "mouseDownColor": "#286290",
                 },
-                "devices": [
-                    {
-                        "id": self._device_id,
-                        "name": self._device_name,
-                        "size": {
-                            "columns": self._device_columns,
-                            "rows": self._device_rows,
-                        },
-                        "type": self._device_type,
-                    }
-                ],
+                "devices": self._active_devices_list(),
             }
 
     def _effective_global_settings(self) -> dict[str, Any]:
@@ -537,11 +593,14 @@ class StarDeckBridge:
         # Remove bridge-only keys before handing to sc-streamdeck (unknown keys are harmless,
         # but keeping it clean avoids complaints in logs).
         cleaned = {k: v for k, v in raw.items() if not k.startswith("_sc_ricey_")}
-        # Mark our virtual device as already having its profile installed so sc-streamdeck
+        # Mark our attached devices as already having their profiles installed so sc-streamdeck
         # doesn't hold auto-switching for the 15s install settle timer.
         installed = list(cleaned.get("installed_decks") or [])
-        if self._device_id not in installed:
-            installed.append(self._device_id)
+        with self._lock:
+            known_ids = list(self._devices.keys()) or [self._device_id]
+        for dev_id in known_ids:
+            if dev_id not in installed:
+                installed.append(dev_id)
         cleaned["installed_decks"] = installed
         cleaned.setdefault("auto_profile_switch_prompted", True)
         return cleaned
@@ -568,10 +627,14 @@ class StarDeckBridge:
         controller: str = "Keypad",
         page_id: str = "",
         on_evicted: Callable[[], None] | None = None,
+        device_id: str | None = None,
     ) -> None:
+        with self._lock:
+            resolved_dev_id = (device_id or "").strip() or self._device_id
         slot = SlotState(
             context=context,
             action_uuid=action_uuid,
+            device_id=resolved_dev_id,
             controller=controller,
             column=column,
             row=row,
@@ -588,11 +651,14 @@ class StarDeckBridge:
 
         evicted: list[SlotState] = []
         with self._lock:
-            # Evict stale slots from other pages (StreamController caches hidden pages) or same coordinate
+            # Evict stale slots on the same device from other pages (StreamController caches hidden pages)
+            # or at the same coordinate.
             for old_ctx in list(self._slots.keys()):
                 if old_ctx == context:
                     continue
                 old = self._slots[old_ctx]
+                if old.device_id != resolved_dev_id:
+                    continue
                 same_coord = (
                     old.controller == controller
                     and old.column == column
@@ -690,6 +756,18 @@ class StarDeckBridge:
             ev = self._action_event("dialUp", slot)
         self._send_to_plugin(ev)
 
+    def send_touch_tap(self, context: str, hold: bool = False, tap_pos: tuple[int, int] = (100, 50)) -> None:
+        with self._lock:
+            slot = self._slots.get(context)
+            if slot is None:
+                return
+            ev = self._action_event(
+                "touchTap",
+                slot,
+                extra={"hold": bool(hold), "tapPos": [int(tap_pos[0]), int(tap_pos[1])]},
+            )
+        self._send_to_plugin(ev)
+
     def get_slot_snapshot(self, context: str) -> tuple[Image.Image | None, str | None]:
         with self._lock:
             slot = self._slots.get(context)
@@ -716,7 +794,7 @@ class StarDeckBridge:
             "event": event_name,
             "action": slot.action_uuid,
             "context": slot.context,
-            "device": self._device_id,
+            "device": slot.device_id,
             "payload": payload,
         }
 
@@ -911,26 +989,23 @@ class StarDeckBridge:
             self._plugin_ws = conn
             self._plugin_registered = True
             slots = list(self._slots.values())
-            dev_id = self._device_id
-            dev_name = self._device_name
-            dev_type = self._device_type
-            cols = self._device_columns
-            rows = self._device_rows
+            devices = self._active_devices_list()
         if old is not None and old is not conn:
             old.close()
 
         log.info(f"[SC-RiceyStreamDeck] sc-streamdeck registered ({len(slots)} active slot(s))")
-        conn.send_json(
-            {
-                "event": "deviceDidConnect",
-                "device": dev_id,
-                "deviceInfo": {
-                    "name": dev_name,
-                    "size": {"columns": cols, "rows": rows},
-                    "type": dev_type,
-                },
-            }
-        )
+        for dev in devices:
+            conn.send_json(
+                {
+                    "event": "deviceDidConnect",
+                    "device": dev["id"],
+                    "deviceInfo": {
+                        "name": dev["name"],
+                        "size": dev["size"],
+                        "type": dev["type"],
+                    },
+                }
+            )
         conn.send_json(
             {
                 "event": "didReceiveGlobalSettings",
@@ -1006,6 +1081,10 @@ class StarDeckBridge:
 
         if event == "setImage":
             self._handle_set_image(context, payload)
+        elif event == "setFeedback":
+            raw_img = payload.get("instrument")
+            if raw_img:
+                self._handle_set_image(context, {"image": raw_img})
         elif event == "setTitle":
             self._handle_set_title(context, payload)
         elif event == "setState":
@@ -1059,10 +1138,17 @@ class StarDeckBridge:
         elif event == "switchToProfile":
             profile_name = str(payload.get("profile") or "").removeprefix("profiles/")
             page_index = int(payload.get("page") or 0)
-            log.info(f"[SC-RiceyStreamDeck] Engine requested switchToProfile: {profile_name} page={page_index}")
+            device_id = str(msg.get("device") or "")
+            log.info(
+                f"[SC-RiceyStreamDeck] Engine requested switchToProfile: "
+                f"{profile_name} page={page_index} device={device_id or '*'}"
+            )
             if self._on_switch_page is not None:
                 try:
-                    self._on_switch_page(profile_name, page_index)
+                    try:
+                        self._on_switch_page(profile_name, page_index, device_id)
+                    except TypeError:
+                        self._on_switch_page(profile_name, page_index)
                 except Exception as exc:
                     log.warning(f"[SC-RiceyStreamDeck] Page switch failed: {exc}")
         elif event == "logMessage":
@@ -1277,6 +1363,8 @@ class StarDeckBridge:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -1334,7 +1422,7 @@ class StarDeckBridge:
                     return
 
                 with open(pi_path, "r", encoding="utf-8") as fh:
-                    html = fh.read()
+                    pi_html = fh.read()
 
                 is_global = ctx == "__global__"
                 with bridge._lock:
@@ -1348,7 +1436,7 @@ class StarDeckBridge:
                     action_info = {
                         "action": action_uuid,
                         "context": ctx,
-                        "device": bridge._device_id,
+                        "device": slot.device_id,
                         "payload": {
                             "controller": slot.controller,
                             "coordinates": {"column": slot.column, "row": slot.row},
@@ -1376,7 +1464,7 @@ class StarDeckBridge:
                     '<div style="background:#0f172a;border-bottom:1px solid #1e3a5f;'
                     'padding:8px 12px;margin:-12px -16px 12px;display:flex;'
                     'justify-content:space-between;align-items:center;font-size:12px;">'
-                    f'<strong style="color:#38bdf8;">SC-RiceyStreamDeck • {title_label}</strong>'
+                    f'<strong style="color:#38bdf8;">SC-RiceyStreamDeck • {html.escape(title_label)}</strong>'
                     '<a href="/" style="color:#94a3b8;text-decoration:none;">All Keys</a>'
                     "</div>"
                 )
@@ -1398,9 +1486,9 @@ class StarDeckBridge:
                     + "});\n</script>\n"
                 )
 
-                html = html.replace("<body>", f"<body>\n{banner}", 1)
-                html = html.replace("</body>", f"{boot_js}</body>", 1)
-                self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", html.encode("utf-8"))
+                pi_html = pi_html.replace("<body>", f"<body>\n{banner}", 1)
+                pi_html = pi_html.replace("</body>", f"{boot_js}</body>", 1)
+                self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", pi_html.encode("utf-8"))
 
             def _serve_bundle_file(self, rel: str) -> None:
                 clean = rel.lstrip("/")
