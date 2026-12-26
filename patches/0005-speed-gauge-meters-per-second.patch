@@ -1,0 +1,139 @@
+diff --git a/crates/sc-field-catalog/fields.toml b/crates/sc-field-catalog/fields.toml
+index 7968884..985a33d 100644
+--- a/crates/sc-field-catalog/fields.toml
++++ b/crates/sc-field-catalog/fields.toml
+@@ -108,19 +108,18 @@ precision  = 1
+ deadband   = 0.05
+ sentinel   = { also_non_finite = true, render = "—" }
+ 
+-# flight-instruments.ts:38. The proto carries m/s; Star Citizen's own HUD reads km/h, and a deck
+-# that disagrees with the cockpit by a factor of 3.6 reads as broken (775 km/h in game showed 216).
++# flight-instruments.ts:38. The proto carries m/s, matching Star Citizen's ship cockpit HUD
++# (and the Flight Instrument key & Flight Dial default of m/s).
+ [[field]]
+ id         = "speed"
+ path       = "vehicle.state.flight.instruments.speed"
+ label      = "SPEED"
+ long_label = "Speed"
+-unit       = "km/h"
++unit       = "m/s"
+ kind       = "Scalar"
+ access     = "ReadOnly"
+ precision  = 1
+-transform  = { multiply = 3.6 }
+-# StarDeck, not the viewer: quantum travel reads in the hundreds of millions of km/h, which
++# StarDeck, not the viewer: quantum travel reads in the hundreds of millions of m/s, which
+ # fills a key digit by digit. "1.25M" instead; 216 still reads "216".
+ compact    = { style = "SiSuffix" }
+ 
+diff --git a/crates/sc-field-catalog/src/format.rs b/crates/sc-field-catalog/src/format.rs
+index 9d63564..989801f 100644
+--- a/crates/sc-field-catalog/src/format.rs
++++ b/crates/sc-field-catalog/src/format.rs
+@@ -393,14 +393,14 @@ mod tests {
+ 
+     #[test]
+     fn compact_overrides_apply_to_keys_only() {
+-        assert_eq!(format(def("speed"), Value::F32(42.34), Surface::Key), "152");
++        assert_eq!(format(def("speed"), Value::F32(42.34), Surface::Key), "42");
+         assert_eq!(
+             format(def("speed"), Value::F32(42.34), Surface::Touch),
+-            "152.4 km/h"
++            "42.3 m/s"
+         );
+         assert_eq!(
+             format(def("speed"), Value::F32(42.34), Surface::Title),
+-            "152.4 km/h"
++            "42.3 m/s"
+         );
+     }
+ 
+diff --git a/crates/sc-field-catalog/tests/golden.txt b/crates/sc-field-catalog/tests/golden.txt
+index e034adb..2320865 100644
+--- a/crates/sc-field-catalog/tests/golden.txt
++++ b/crates/sc-field-catalog/tests/golden.txt
+@@ -60,26 +60,26 @@ vsi|Key|999999|999999.0
+ vsi|Touch|999999|999999.0 m/s
+ vsi|Key|1000000|1000000.0
+ vsi|Touch|1000000|1000000.0 m/s
+-speed|Key|nominal|153
+-speed|Touch|nominal|153.0 km/h
++speed|Key|nominal|42
++speed|Touch|nominal|42.5 m/s
+ speed|Key|zero|0
+-speed|Touch|zero|0.0 km/h
+-speed|Key|negative|-494
+-speed|Touch|negative|-494.1 km/h
+-speed|Key|flt_max|1225016447898704079979806720T
+-speed|Touch|flt_max|1225016447898703895322135060544260931584.0 km/h
++speed|Touch|zero|0.0 m/s
++speed|Key|negative|-137
++speed|Touch|negative|-137.2 m/s
++speed|Key|flt_max|340282346638528865292517376T
++speed|Touch|flt_max|340282346638528859811704183484516925440.0 m/s
+ speed|Key|nan|—
+ speed|Touch|nan|—
+ speed|Key|inf|—
+ speed|Touch|inf|—
+-speed|Key|9999|36.0k
+-speed|Touch|9999|35996.4 km/h
+-speed|Key|10000|36.0k
+-speed|Touch|10000|36000.0 km/h
+-speed|Key|999999|3.60M
+-speed|Touch|999999|3599996.4 km/h
+-speed|Key|1000000|3.60M
+-speed|Touch|1000000|3600000.0 km/h
++speed|Key|9999|10.0k
++speed|Touch|9999|9999.0 m/s
++speed|Key|10000|10.0k
++speed|Touch|10000|10000.0 m/s
++speed|Key|999999|1.00M
++speed|Touch|999999|999999.0 m/s
++speed|Key|1000000|1.00M
++speed|Touch|1000000|1000000.0 m/s
+ atmo_density|Key|nominal|42.500
+ atmo_density|Touch|nominal|42.500 kg/m³
+ atmo_density|Key|zero|0.000
+diff --git a/crates/sc-streamdeck/src/number.rs b/crates/sc-streamdeck/src/number.rs
+index 76974c9..b983dd0 100644
+--- a/crates/sc-streamdeck/src/number.rs
++++ b/crates/sc-streamdeck/src/number.rs
+@@ -172,12 +172,12 @@ mod tests {
+         NumberFormat::from_settings(&settings).format(def(id), value, |text| text == "—")
+     }
+ 
+-    const QUANTUM: Value<'static> = Value::F32(347_222.2);
++    const QUANTUM: Value<'static> = Value::F32(1_250_000.0);
+ 
+     #[test]
+     fn nothing_set_is_the_catalog_exactly() {
+         assert_eq!(shown(json!({}), "speed", QUANTUM), "1.25M");
+-        assert_eq!(shown(json!({}), "speed", Value::F32(60.0)), "216");
++        assert_eq!(shown(json!({}), "speed", Value::F32(216.0)), "216");
+     }
+ 
+     #[test]
+@@ -230,8 +230,8 @@ mod tests {
+     #[test]
+     fn the_unit_can_be_shown_or_hidden() {
+         assert_eq!(
+-            shown(json!({ "value_unit": "show" }), "speed", Value::F32(60.0)),
+-            "216 km/h"
++            shown(json!({ "value_unit": "show" }), "speed", Value::F32(216.0)),
++            "216 m/s"
+         );
+         assert_eq!(
+             shown(json!({ "value_unit": "show" }), "speed", QUANTUM),
+diff --git a/xtask/tests/snapshots/propertyinspector/fields.js b/xtask/tests/snapshots/propertyinspector/fields.js
+index a96d3e0..ff019c7 100644
+--- a/xtask/tests/snapshots/propertyinspector/fields.js
++++ b/xtask/tests/snapshots/propertyinspector/fields.js
+@@ -4,7 +4,7 @@ window.SC_FIELDS = [
+   {"id":"alt","label":"ALT","long_label":"Altitude","unit":"m","kind":"Scalar","access":"ReadOnly"},
+   {"id":"radar_alt","label":"R-ALT","long_label":"Radar Altitude","unit":"m","kind":"Scalar","access":"ReadOnly"},
+   {"id":"vsi","label":"VSI","long_label":"Vertical Speed","unit":"m/s","kind":"Scalar","access":"ReadOnly"},
+-  {"id":"speed","label":"SPEED","long_label":"Speed","unit":"km/h","kind":"Scalar","access":"ReadOnly"},
++  {"id":"speed","label":"SPEED","long_label":"Speed","unit":"m/s","kind":"Scalar","access":"ReadOnly"},
+   {"id":"atmo_density","label":"ATMO","long_label":"Atmospheric Density","unit":"kg/m³","kind":"Scalar","access":"ReadOnly"},
+   {"id":"heading","label":"HDG","long_label":"Heading","unit":"°","kind":"Scalar","access":"ReadOnly"},
+   {"id":"h2_fuel","label":"H2 FUEL","long_label":"Hydrogen Fuel","unit":"%","kind":"Ratio01","access":"ReadOnly","low":{"warning":50.0,"danger":20.0}},

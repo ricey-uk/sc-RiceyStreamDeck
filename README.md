@@ -183,18 +183,19 @@ Useful `./build.sh` flags:
 ## How it works
 
 Instead of rewriting CIG's gauges, annunciators, flight instruments, and gRPC client — and without redistributing CIG's upstream source or art in Git — `SC-RiceyStreamDeck`:
-1. Fetches [cig-oss/sc-stardeck-plugin](https://github.com/cig-oss/sc-stardeck-plugin) (`v1.0.1`) locally during `./build.sh`, applies the 4 patches in `patches/`, compiles `sc-streamdeck` **natively for Linux**, and generates the official art/profile bundle via `xtask`.
+1. Fetches [cig-oss/sc-stardeck-plugin](https://github.com/cig-oss/sc-stardeck-plugin) (`v1.0.1`) locally during `./build.sh`, applies the 5 patches in `patches/`, compiles `sc-streamdeck` **natively for Linux**, and generates the official art/profile bundle via `xtask`.
 2. **For OpenDeck:** packages the native Linux binary + assets as a standard `.sdPlugin` bundle (`uk.ricey.sc-riceystreamdeck.sdPlugin` & `dist/SC-RiceyStreamDeck.streamDeckPlugin`) with `CodePathLin` and native `pi.html` Property Inspector support, plus both the **`Auto`** dynamic multi-page profile (full automatic + manual switching across keys & dials) and individual editable profiles for all 9 Stream Deck models using OpenDeck's built-in Starter Pack `Switch Profile` button.
 3. **For StreamController 1.5+:** runs a zero-dependency Python plugin (`uk_ricey_SCRiceyStreamDeck`) hosting a loopback `sd-protocol` WebSocket server, native GTK4/Adwaita quick settings, local web inspector (`pi.html`), dial/encoder support, and generated pages for all 9 Stream Deck models with automatic multi-deck context-aware page switching.
 4. When running inside the StreamController **Flatpak**, spawns `sc-streamdeck` on the host via `flatpak-spawn --host --watch-bus` (avoiding glibc mismatches between host Arch/CachyOS and the Flatpak runtime, and letting `sc-streamdeck` inspect host processes).
 
 ## Patches applied to upstream (`patches/`)
 
-Four small patches are applied automatically by `./build.sh` on top of `cig-oss/sc-stardeck-plugin` `v1.0.1`:
+Five small patches are applied automatically by `./build.sh` on top of `cig-oss/sc-stardeck-plugin` `v1.0.1`:
 - **`0001-linux-wine-passphrase-discovery.patch`** (`crates/sc-streamdeck/src/game_install.rs`): `attributes.xml` lookup checks `SC_GAME_DIR` (optional setting) and common Wine/LUG/Lutris prefixes under `$HOME` (`~/Games/star-citizen/...`, `~/Games/StarCitizen/...`, `~/Games/rsi-launcher/...`, `~/.wine/...`), sorted by most recently modified profile.
 - **`0002-linux-uinput-shortcuts.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/press.rs`): implements Linux keyboard shortcut injection via a persistent `/dev/uinput` virtual keyboard for custom shortcut keys (e.g. Health key medpen shortcut).
 - **`0003-mk2-72px-legibility-tuning.patch`** (`crates/sc-streamdeck/src/{keys,render}/...`, `xtask/src/art/action.rs`): boosts condensed font sizing, small-label stroke weight, and glyph padding for crisp readability on 72×72 LCD keys.
 - **`0004-opendeck-virtual-page-switching.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/lib.rs`, `src/deck.rs`, `src/profiles.rs`, `src/virtual_deck.rs`): adds the `Auto Page Slot` (`com.cloudimperiumgames.stardeck.auto-slot`) dynamic multi-page multiplexer (supporting both Keypad and Encoder slots across all 9 Stream Deck models, live-reloading user-edited OpenDeck page JSONs from `<opendeck-config>/profiles/<device>/SC-RiceyStreamDeck/`, mapping Starter Pack `Switch Profile` buttons back to `page-nav`, resolving cross-profile switches by page name, and validating profile/device names and file bounds) so OpenDeck gets full automatic context-aware + manual page switching with user-editable pages.
+- **`0005-speed-gauge-meters-per-second.patch`** (`crates/sc-field-catalog/fields.toml`, `crates/sc-streamdeck/src/number.rs`, tests): reports the `speed` Gauge field in **m/s** (removing upstream's `3.6×` km/h multiplier) so the Stream Deck `SPEED` key matches Star Citizen's ship cockpit HUD, the Flight Instrument key, the Flight Dial, and SC-RiceyHUB.
 
 ## Pairing with SC-RiceyHUB (Optional)
 
