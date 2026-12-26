@@ -243,6 +243,25 @@ class SecurityAndInstallerHardeningTests(unittest.TestCase):
                 self.assertEqual(len(auto["sliders"]), slen, dev_id)
                 self.assertEqual(auto["keys"][0]["settings"]["slot_profile"], expected_profile, dev_id)
 
+            # Re-running installer without --reset-profiles must preserve user-edited pages
+            edited_flight = os.path.join(tmp, "profiles", "sd-MK2", "SC-RiceyStreamDeck", "Flight.json")
+            with open(edited_flight, "w", encoding="utf-8") as fh:
+                json.dump({"keys": [{"custom_marker": True}] + [None] * 14, "sliders": [], "infobars": []}, fh)
+            res2 = subprocess.run([installer, "--config", tmp], capture_output=True, text=True)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            preserved = json.load(open(edited_flight, "r", encoding="utf-8"))
+            self.assertEqual(preserved["keys"][0], {"custom_marker": True})
+
+            # --reset-profiles restores factory defaults
+            res3 = subprocess.run(
+                [installer, "--config", tmp, "--device", "sd-MK2", "--reset-profiles"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+            restored = json.load(open(edited_flight, "r", encoding="utf-8"))
+            self.assertNotIn("custom_marker", restored["keys"][0] or {})
+
     def test_streamcontroller_installer_supports_deck_filter_and_rejects_bad_deck(self):
         installer = os.path.join(REPO_ROOT, "streamcontroller", "install.sh")
         plugin_bin = os.path.join(REPO_ROOT, "streamcontroller", "uk_ricey_SCRiceyStreamDeck", "bin", "sc-streamdeck")
@@ -255,8 +274,24 @@ class SecurityAndInstallerHardeningTests(unittest.TestCase):
 
             res = subprocess.run([installer, "--data-dir", tmp, "--deck", "xl"], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertTrue(os.path.isfile(os.path.join(tmp, "pages", "SC-RiceyStreamDeck XL - On Foot.json")))
+            onfoot = os.path.join(tmp, "pages", "SC-RiceyStreamDeck XL - On Foot.json")
+            self.assertTrue(os.path.isfile(onfoot))
             self.assertFalse(os.path.isfile(os.path.join(tmp, "pages", "SC-RiceyStreamDeck - Flight.json")))
+
+            # Re-running preserves user-edited pages; --reset-pages restores factory defaults
+            with open(onfoot, "w", encoding="utf-8") as fh:
+                json.dump({"keys": {"custom_marker": True}}, fh)
+            res2 = subprocess.run([installer, "--data-dir", tmp, "--deck", "xl"], capture_output=True, text=True)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertEqual(json.load(open(onfoot, "r", encoding="utf-8")), {"keys": {"custom_marker": True}})
+
+            res3 = subprocess.run(
+                [installer, "--data-dir", tmp, "--deck", "xl", "--reset-pages"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+            self.assertNotIn("custom_marker", json.load(open(onfoot, "r", encoding="utf-8")).get("keys", {}))
 
 
 if __name__ == "__main__":

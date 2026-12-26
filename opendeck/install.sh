@@ -15,6 +15,7 @@ CONFIG_OVERRIDE=""
 DEVICE_OVERRIDE=""
 MODEL_OVERRIDE="auto"
 SKIP_PROFILES=0
+RESET_PROFILES=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -34,12 +35,17 @@ while [[ $# -gt 0 ]]; do
       SKIP_PROFILES=1
       shift
       ;;
+    --reset-profiles)
+      RESET_PROFILES=1
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $0 [--config <opendeck-config-dir>] [--device <device-id>] [--model <auto|mk2|mini|xl|plus|neo|plus-xl|galleon|virtual|mobile>] [--plugin-only]"
-      echo "  --config       Override OpenDeck config directory (default: auto-detected)"
-      echo "  --device       Install profiles for a specific OpenDeck device ID (e.g. sd-DL30K1A71297)"
-      echo "  --model        Stream Deck model (default: auto-detected from each device's Default.json)"
-      echo "  --plugin-only  Install the .sdPlugin bundle without copying profiles"
+      echo "Usage: $0 [--config <opendeck-config-dir>] [--device <device-id>] [--model <auto|mk2|mini|xl|plus|neo|plus-xl|galleon|virtual|mobile>] [--plugin-only] [--reset-profiles]"
+      echo "  --config          Override OpenDeck config directory (default: auto-detected)"
+      echo "  --device          Install profiles for a specific OpenDeck device ID (e.g. sd-DL30K1A71297)"
+      echo "  --model           Stream Deck model (default: auto-detected from each device's Default.json)"
+      echo "  --plugin-only     Install the .sdPlugin bundle without copying profiles"
+      echo "  --reset-profiles  Overwrite existing user-edited SC-RiceyStreamDeck profiles with factory defaults"
       exit 0
       ;;
     *)
@@ -150,9 +156,32 @@ if [[ "$SKIP_PROFILES" -eq 0 && -d "$PROFILES_ROOT_SRC" ]]; then
     fi
     local dst="$dev_dir/SC-RiceyStreamDeck"
     mkdir -p "$dst"
-    rm -f "$dst"/*.json
-    cp "$src"/*.json "$dst/"
-    echo "  Profiles: $dst (model: $model)"
+    local copied=0
+    local kept=0
+    if [[ "$RESET_PROFILES" -eq 1 ]]; then
+      rm -f "$dst"/*.json
+      for src_file in "$src"/*.json; do
+        cp "$src_file" "$dst/"
+        copied=$((copied + 1))
+      done
+      echo "  Profiles: $dst (model: $model, reset $copied profile(s) to defaults)"
+    else
+      for src_file in "$src"/*.json; do
+        local base
+        base="$(basename "$src_file")"
+        if [[ -f "$dst/$base" ]]; then
+          kept=$((kept + 1))
+        else
+          cp "$src_file" "$dst/$base"
+          copied=$((copied + 1))
+        fi
+      done
+      if [[ "$kept" -gt 0 ]]; then
+        echo "  Profiles: $dst (model: $model, added $copied, preserved $kept edited profile(s); pass --reset-profiles to restore defaults)"
+      else
+        echo "  Profiles: $dst (model: $model, installed $copied profile(s))"
+      fi
+    fi
     installed_any=1
   }
 
@@ -178,5 +207,5 @@ fi
 
 echo ""
 echo "Restart OpenDeck and select profile:"
-echo "  • 'SC-RiceyStreamDeck/Auto'   — full automatic + manual multi-page switching for your Stream Deck"
-echo "  • 'SC-RiceyStreamDeck/Flight' — individual editable pages with native Switch Profile buttons"
+echo "  • 'SC-RiceyStreamDeck/Auto'   — full automatic + manual multi-page switching (picks up edits you make to Flight/Ship/On Foot/etc.)"
+echo "  • 'SC-RiceyStreamDeck/Flight' — edit any individual page here; switch back to Auto to use your customized layout automatically"

@@ -13,6 +13,7 @@ fi
 DECK_MODEL="all"
 DATA_OVERRIDE=""
 SKIP_PAGES=0
+RESET_PAGES=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -28,11 +29,16 @@ while [[ $# -gt 0 ]]; do
       SKIP_PAGES=1
       shift
       ;;
+    --reset-pages)
+      RESET_PAGES=1
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $0 [--deck <all|mk2|mini|xl|plus|neo|plus-xl|galleon|virtual|mobile>] [--data-dir <dir>] [--plugin-only]"
+      echo "Usage: $0 [--deck <all|mk2|mini|xl|plus|neo|plus-xl|galleon|virtual|mobile>] [--data-dir <dir>] [--plugin-only] [--reset-pages]"
       echo "  --deck         Which Stream Deck model pages to install (default: all)"
       echo "  --data-dir     Override StreamController data directory"
       echo "  --plugin-only  Install only the plugin without copying generated pages"
+      echo "  --reset-pages  Overwrite existing user-edited SC-RiceyStreamDeck pages with factory defaults"
       exit 0
       ;;
     *)
@@ -84,23 +90,36 @@ if [[ "$SKIP_PAGES" -eq 0 && -d "$PAGES_SRC" ]]; then
   fi
 
   copied=0
+  kept=0
   for d in "${deck_dirs[@]}"; do
     [[ -d "$d" ]] || continue
     deck_name="$(basename "$d")"
-    deck_count=0
+    deck_copied=0
+    deck_kept=0
     for page in "$d"/*.json; do
       base="$(basename "$page")"
-      cp "$page" "$PAGES_DST/$base"
-      deck_count=$((deck_count + 1))
-      copied=$((copied + 1))
+      if [[ "$RESET_PAGES" -eq 0 && -f "$PAGES_DST/$base" ]]; then
+        deck_kept=$((deck_kept + 1))
+        kept=$((kept + 1))
+      else
+        cp "$page" "$PAGES_DST/$base"
+        deck_copied=$((deck_copied + 1))
+        copied=$((copied + 1))
+      fi
     done
-    if [[ "$deck_count" -gt 0 ]]; then
-      echo "          $deck_name: $deck_count page(s) -> $PAGES_DST"
+    if [[ "$deck_copied" -gt 0 || "$deck_kept" -gt 0 ]]; then
+      if [[ "$deck_kept" -gt 0 ]]; then
+        echo "          $deck_name: added $deck_copied, preserved $deck_kept edited page(s) -> $PAGES_DST"
+      else
+        echo "          $deck_name: $deck_copied page(s) -> $PAGES_DST"
+      fi
     fi
   done
 
-  if [[ "$copied" -eq 0 ]]; then
+  if [[ "$copied" -eq 0 && "$kept" -eq 0 ]]; then
     echo "Warning: no generated pages found under $PAGES_SRC for '$DECK_MODEL'. Run ./build.sh first." >&2
+  elif [[ "$kept" -gt 0 ]]; then
+    echo "          (Pass --reset-pages to restore factory page layouts.)"
   fi
 fi
 

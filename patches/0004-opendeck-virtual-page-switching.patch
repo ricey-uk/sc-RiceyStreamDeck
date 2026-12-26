@@ -292,36 +292,44 @@ index b05468c..913d4c1 100644
      }
 diff --git a/crates/sc-streamdeck/src/virtual_deck.rs b/crates/sc-streamdeck/src/virtual_deck.rs
 new file mode 100644
-index 0000000..cc447be
+index 0000000..c91d2a3
 --- /dev/null
 +++ b/crates/sc-streamdeck/src/virtual_deck.rs
-@@ -0,0 +1,678 @@
+@@ -0,0 +1,1478 @@
 +//! Virtual multi-page deck multiplexer for hosts without plugin-initiated `switchToProfile`
 +//! (such as OpenDeck).
 +//!
 +//! When a host places `com.cloudimperiumgames.stardeck.auto-slot` actions on a device's keypad
 +//! or encoders, each context is bound to its `(kind, column, row)` in the bundled
-+//! `.streamDeckProfile` archive. Whenever automatic telemetry context switching or a `page-nav`
-+//! key press requests a page switch for that device, [`VirtualDeck`] resolves the new page's
-+//! action & settings for every bound slot so the plugin hot-swaps all keys and dials in place
-+//! without needing host profile switching.
++//! `.streamDeckProfile` archive — overlaid with any user-edited OpenDeck page JSON files under
++//! `<opendeck-config>/profiles/<device>/SC-RiceyStreamDeck/<PageName>.json`.
++//!
++//! Whenever automatic telemetry context switching or a `page-nav` key press requests a page
++//! switch for that device, [`VirtualDeck`] checks for updated page files on disk and resolves
++//! the new page's action & settings for every bound slot so the plugin hot-swaps all keys and
++//! dials in place without needing host profile switching.
 +
-+use std::collections::HashMap;
-+use std::fs::File;
++use std::collections::{HashMap, HashSet};
++use std::fs::{self, File};
 +use std::io::Read;
-+use std::path::Path;
++use std::path::{Path, PathBuf};
 +use std::sync::OnceLock;
++use std::time::SystemTime;
 +
 +use base64::Engine as _;
 +use sd_protocol::{DeviceType, ImageSource, Settings};
-+use serde_json::Value;
++use serde_json::{Map, Value};
 +
++use crate::profiles::{SD_PAGE, SD_PROFILE};
 +use crate::render::art;
 +
 +pub const AUTO_SLOT_UUID: &str = "com.cloudimperiumgames.stardeck.auto-slot";
++const PAGE_NAV_UUID: &str = "com.cloudimperiumgames.stardeck.page-nav";
++const STARTERPACK_SWITCH_UUID: &str = "com.amansprojects.starterpack.switchprofile";
++const OPENDECK_PROFILE_GROUP: &str = "SC-RiceyStreamDeck";
 +
 +const PAGE_DIGITS: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTVW";
-+/// Hard cap on each JSON manifest read from a `.streamDeckProfile` archive (2 MiB).
++/// Hard cap on each JSON manifest read from a `.streamDeckProfile` archive or OpenDeck page (2 MiB).
 +const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
 +
 +#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -363,9 +371,74 @@ index 0000000..cc447be
 +    pub row: u32,
 +}
 +
++#[derive(Clone, Debug)]
++struct DeviceOverlayCache {
++    fingerprint: Vec<(String, Option<(SystemTime, u64)>)>,
++    profile: VirtualProfile,
++}
++
++#[derive(Clone, Copy, Debug)]
++struct DeckGeometry {
++    cols: u32,
++    rows: u32,
++    dial_positions: &'static [(u32, u32)],
++}
++
++const DIALS_PLUS: &[(u32, u32)] = &[(0, 0), (1, 0), (2, 0), (3, 0)];
++const DIALS_GALLEON: &[(u32, u32)] = &[(0, 0), (1, 0), (0, 1), (1, 1)];
++const DIALS_PLUS_XL: &[(u32, u32)] = &[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)];
++
++fn deck_geometry(profile: &str) -> DeckGeometry {
++    match profile {
++        "StarDeck Mini" => DeckGeometry {
++            cols: 3,
++            rows: 2,
++            dial_positions: &[],
++        },
++        "StarDeck XL" => DeckGeometry {
++            cols: 8,
++            rows: 4,
++            dial_positions: &[],
++        },
++        "StarDeck Plus" => DeckGeometry {
++            cols: 4,
++            rows: 2,
++            dial_positions: DIALS_PLUS,
++        },
++        "StarDeck Neo" => DeckGeometry {
++            cols: 4,
++            rows: 2,
++            dial_positions: &[],
++        },
++        "StarDeck Virtual" => DeckGeometry {
++            cols: 3,
++            rows: 4,
++            dial_positions: &[],
++        },
++        "StarDeck Galleon" => DeckGeometry {
++            cols: 3,
++            rows: 4,
++            dial_positions: DIALS_GALLEON,
++        },
++        "StarDeck Plus XL" => DeckGeometry {
++            cols: 9,
++            rows: 4,
++            dial_positions: DIALS_PLUS_XL,
++        },
++        // StarDeck MK2 & StarDeck Mobile (5x3, no dials)
++        _ => DeckGeometry {
++            cols: 5,
++            rows: 3,
++            dial_positions: &[],
++        },
++    }
++}
++
 +#[derive(Default)]
 +pub struct VirtualDeck {
 +    profiles: HashMap<String, Option<VirtualProfile>>,
++    device_overlays: HashMap<(String, String), DeviceOverlayCache>,
++    opendeck_profiles_root: Option<PathBuf>,
 +    device_profiles: HashMap<String, String>,
 +    active_page: HashMap<String, (String, u8)>,
 +    active_page_name: HashMap<String, String>,
@@ -383,6 +456,32 @@ index 0000000..cc447be
 +            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_'))
 +}
 +
++/// Validates an OpenDeck device folder identifier before joining it under `<config>/profiles/`.
++#[must_use]
++pub fn is_safe_device_id(device: &str) -> bool {
++    !device.is_empty()
++        && device.len() <= 128
++        && !device.starts_with('.')
++        && !device.contains("..")
++        && device
++            .bytes()
++            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b' '))
++}
++
++/// Sanitizes a page name into the same safe filename stem used by `generate_opendeck_profiles.py`.
++#[must_use]
++fn safe_page_stem(name: &str) -> Option<String> {
++    let clean: String = name
++        .chars()
++        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
++        .collect();
++    let trimmed = clean.trim();
++    if trimmed.is_empty() || trimmed.contains("..") {
++        return None;
++    }
++    Some(trimmed.to_owned())
++}
++
 +impl VirtualDeck {
 +    #[must_use]
 +    pub fn is_auto_slot(action_uuid: &str) -> bool {
@@ -396,6 +495,7 @@ index 0000000..cc447be
 +
 +    pub fn forget_device(&mut self, device: &str) {
 +        self.device_profiles.remove(device);
++        self.device_overlays.retain(|(d, _), _| d != device);
 +        self.active_page.remove(device);
 +        self.active_page_name.remove(device);
 +        self.slots.retain(|_, slot| slot.device != device);
@@ -463,6 +563,16 @@ index 0000000..cc447be
 +            .or_else(|| self.device_profiles.get(device).cloned())
 +            .unwrap_or_else(|| "StarDeck MK2".to_owned());
 +
++        // When entering the Auto profile (first slot binding for this device/profile),
++        // check OpenDeck's editable page JSONs so user edits apply immediately without restart.
++        let is_first_slot_for_profile = !self
++            .slots
++            .values()
++            .any(|slot| slot.device == device && slot.profile == profile);
++        if is_first_slot_for_profile {
++            self.refresh_device_overlay(device, &profile);
++        }
++
 +        let active_name = self.active_page_name.get(device).cloned();
 +        let active_idx = self.active_page.get(device).cloned();
 +
@@ -479,12 +589,13 @@ index 0000000..cc447be
 +        );
 +
 +        let page = self.resolve_page_index(
++            device,
 +            &profile,
 +            active_idx.as_ref().map(|(p, _)| p.as_str()),
 +            active_idx.as_ref().map_or(0, |(_, idx)| *idx),
 +            active_name.as_deref(),
 +        );
-+        self.spec_at(&profile, page, kind, col, row)
++        self.spec_at(device, &profile, page, kind, col, row)
 +    }
 +
 +    pub fn unbind(&mut self, context: &str) -> bool {
@@ -517,6 +628,19 @@ index 0000000..cc447be
 +            .cloned()
 +            .collect();
 +
++        // Refresh user-edited OpenDeck page overlays once per distinct target profile.
++        let mut refreshed: HashSet<String> = HashSet::new();
++        for slot in &matching {
++            let target_profile = if !slot.profile.is_empty() {
++                slot.profile.as_str()
++            } else {
++                profile
++            };
++            if refreshed.insert(target_profile.to_owned()) {
++                self.refresh_device_overlay(device, target_profile);
++            }
++        }
++
 +        let mut out = Vec::with_capacity(matching.len());
 +        for slot in matching {
 +            let target_profile = if !slot.profile.is_empty() {
@@ -525,8 +649,15 @@ index 0000000..cc447be
 +                profile
 +            };
 +            let resolved_page =
-+                self.resolve_page_index(target_profile, Some(profile), page, page_name);
-+            let spec = self.spec_at(target_profile, resolved_page, slot.kind, slot.col, slot.row);
++                self.resolve_page_index(device, target_profile, Some(profile), page, page_name);
++            let spec = self.spec_at(
++                device,
++                target_profile,
++                resolved_page,
++                slot.kind,
++                slot.col,
++                slot.row,
++            );
 +            out.push((slot.context, slot.kind, spec, (slot.col, slot.row)));
 +        }
 +        out
@@ -534,6 +665,7 @@ index 0000000..cc447be
 +
 +    fn resolve_page_index(
 +        &mut self,
++        device: &str,
 +        target_profile: &str,
 +        switch_profile: Option<&str>,
 +        switch_page: u8,
@@ -543,7 +675,7 @@ index 0000000..cc447be
 +            return switch_page;
 +        }
 +        if let Some(name) = page_name {
-+            if let Some(loaded) = self.load_profile(target_profile) {
++            if let Some(loaded) = self.effective_profile(device, target_profile) {
 +                if let Some(idx) = loaded.index_of_name(name) {
 +                    return idx;
 +                }
@@ -561,18 +693,98 @@ index 0000000..cc447be
 +
 +    fn spec_at(
 +        &mut self,
++        device: &str,
 +        profile: &str,
 +        page: u8,
 +        kind: SlotKind,
 +        col: u32,
 +        row: u32,
 +    ) -> Option<VirtualKeySpec> {
-+        let loaded = self.load_profile(profile)?;
++        let loaded = self.effective_profile(device, profile)?;
 +        let page_map = loaded.pages.get(usize::from(page))?;
 +        page_map.get(&(kind, col, row)).cloned()
 +    }
 +
-+    fn load_profile(&mut self, profile: &str) -> Option<&VirtualProfile> {
++    fn effective_profile(&mut self, device: &str, profile: &str) -> Option<&VirtualProfile> {
++        let key = (device.to_owned(), profile.to_owned());
++        if self.device_overlays.contains_key(&key) {
++            return self.device_overlays.get(&key).map(|entry| &entry.profile);
++        }
++        self.load_bundled_profile(profile)
++    }
++
++    fn opendeck_device_group_dir(&self, device: &str) -> Option<PathBuf> {
++        if !is_safe_device_id(device) {
++            return None;
++        }
++        let root = if let Some(ref custom) = self.opendeck_profiles_root {
++            custom.clone()
++        } else {
++            // OpenDeck layout: <opendeck-config>/plugins/<plugin>.sdPlugin
++            //                  <opendeck-config>/profiles/<device>/SC-RiceyStreamDeck/*.json
++            let plugin_dir = art::plugin_dir()?;
++            let plugins_dir = plugin_dir.parent()?;
++            if plugins_dir.file_name().and_then(|n| n.to_str()) != Some("plugins") {
++                return None;
++            }
++            plugins_dir.parent()?.join("profiles")
++        };
++        let group_dir = root.join(device).join(OPENDECK_PROFILE_GROUP);
++        group_dir.is_dir().then_some(group_dir)
++    }
++
++    /// Checks `<opendeck-config>/profiles/<device>/SC-RiceyStreamDeck/<PageName>.json`
++    /// modification timestamps and overlays any edited pages on top of the bundled profile.
++    fn refresh_device_overlay(&mut self, device: &str, profile: &str) {
++        let Some(bundled) = self.load_bundled_profile(profile).cloned() else {
++            return;
++        };
++        let key = (device.to_owned(), profile.to_owned());
++        let Some(group_dir) = self.opendeck_device_group_dir(device) else {
++            self.device_overlays.remove(&key);
++            return;
++        };
++
++        let mut fingerprint = Vec::with_capacity(bundled.page_names.len());
++        let mut any_file = false;
++        for page_name in &bundled.page_names {
++            let meta = safe_page_stem(page_name).and_then(|stem| {
++                let p = group_dir.join(format!("{stem}.json"));
++                let md = fs::metadata(&p).ok()?;
++                if !md.is_file() {
++                    return None;
++                }
++                let modified = md.modified().ok()?;
++                Some((modified, md.len()))
++            });
++            if meta.is_some() {
++                any_file = true;
++            }
++            fingerprint.push((page_name.clone(), meta));
++        }
++
++        if !any_file {
++            self.device_overlays.remove(&key);
++            return;
++        }
++
++        if let Some(existing) = self.device_overlays.get(&key) {
++            if existing.fingerprint == fingerprint {
++                return;
++            }
++        }
++
++        let merged = merge_opendeck_user_pages(&bundled, profile, &group_dir);
++        self.device_overlays.insert(
++            key,
++            DeviceOverlayCache {
++                fingerprint,
++                profile: merged,
++            },
++        );
++    }
++
++    fn load_bundled_profile(&mut self, profile: &str) -> Option<&VirtualProfile> {
 +        if !is_safe_profile_name(profile) {
 +            return None;
 +        }
@@ -622,6 +834,289 @@ index 0000000..cc447be
 +        12 => "StarDeck Galleon",
 +        13 => "StarDeck Plus XL",
 +        _ => "StarDeck MK2",
++    }
++}
++
++fn read_confined_json(path: &Path, allowed_root: &Path) -> Option<Value> {
++    let canon_root = fs::canonicalize(allowed_root).ok()?;
++    let canon_path = fs::canonicalize(path).ok()?;
++    if !canon_path.starts_with(&canon_root) {
++        return None;
++    }
++    let file = File::open(&canon_path).ok()?;
++    let mut text = String::new();
++    let read = file
++        .take(MAX_MANIFEST_BYTES + 1)
++        .read_to_string(&mut text)
++        .ok()?;
++    if (read as u64) > MAX_MANIFEST_BYTES {
++        return None;
++    }
++    serde_json::from_str(&text).ok()
++}
++
++fn stamp_page_metadata(settings: &mut Value, profile: &str, page_idx: usize) {
++    if !settings.is_object() {
++        *settings = Value::Object(Map::new());
++    }
++    if let Some(obj) = settings.as_object_mut() {
++        obj.insert(SD_PROFILE.to_owned(), Value::String(profile.to_owned()));
++        obj.insert(SD_PAGE.to_owned(), Value::from(page_idx));
++    }
++}
++
++fn first_state_text(entry: &Value) -> Option<String> {
++    entry
++        .get("states")
++        .and_then(Value::as_array)
++        .and_then(|arr| arr.first())
++        .and_then(|st| st.get("text"))
++        .and_then(Value::as_str)
++        .map(str::trim)
++        .filter(|s| !s.is_empty())
++        .map(str::to_owned)
++}
++
++fn resolve_bundled_nav_target(
++    settings: &Value,
++    page_idx: usize,
++    page_names: &[String],
++) -> Option<usize> {
++    let count = page_names.len();
++    if count == 0 {
++        return None;
++    }
++    let kind = settings
++        .get("nav_kind")
++        .and_then(Value::as_str)
++        .map(str::trim)
++        .unwrap_or("tab")
++        .to_ascii_lowercase();
++    match kind.as_str() {
++        "next" | "cycle" => Some((page_idx + 1) % count),
++        "prev" => Some((page_idx + count - 1) % count),
++        "home" | "current" => Some(0),
++        _ => match settings.get("nav_page") {
++            Some(Value::Number(n)) => n
++                .as_u64()
++                .and_then(|v| usize::try_from(v).ok())
++                .filter(|&v| v >= 1 && v <= count)
++                .map(|v| v - 1),
++            Some(Value::String(s)) => {
++                let trimmed = s.trim();
++                if let Ok(v) = trimmed.parse::<usize>() {
++                    if v >= 1 && v <= count {
++                        return Some(v - 1);
++                    }
++                }
++                page_names
++                    .iter()
++                    .position(|p| p.trim().eq_ignore_ascii_case(trimmed))
++            }
++            _ => None,
++        },
++    }
++}
++
++fn map_starterpack_switch_to_page_nav(
++    entry: &Value,
++    settings: &Value,
++    bundled_slot: Option<&VirtualKeySpec>,
++    profile: &str,
++    page_idx: usize,
++    page_names: &[String],
++) -> Option<VirtualKeySpec> {
++    let raw_target = settings
++        .get("profile")
++        .and_then(Value::as_str)?
++        .trim();
++    if raw_target.is_empty() {
++        return None;
++    }
++    let target_name = if let Some((group, page)) = raw_target.rsplit_once('/') {
++        if !group.trim().eq_ignore_ascii_case(OPENDECK_PROFILE_GROUP) {
++            // Switch Profile points outside SC-RiceyStreamDeck (e.g. an unrelated OpenDeck profile).
++            return None;
++        }
++        page.trim()
++    } else {
++        raw_target
++    };
++    let target_idx = page_names
++        .iter()
++        .position(|p| p.trim().eq_ignore_ascii_case(target_name))?;
++    let custom_label = first_state_text(entry);
++
++    // If the bundled page already had a native page-nav key at this exact coordinate targeting
++    // the same page, preserve its full styling (`nav_also`, `nav_arrow`, `nav_kind`, etc.).
++    if let Some(orig) = bundled_slot {
++        if orig.action_uuid == PAGE_NAV_UUID
++            && resolve_bundled_nav_target(&orig.settings, page_idx, page_names) == Some(target_idx)
++        {
++            let mut merged_settings = orig.settings.clone();
++            stamp_page_metadata(&mut merged_settings, profile, page_idx);
++            if let Some(label) = custom_label {
++                let default_label = orig
++                    .settings
++                    .get("nav_label")
++                    .and_then(Value::as_str)
++                    .unwrap_or(&page_names[target_idx]);
++                if !label.eq_ignore_ascii_case(default_label) {
++                    if let Some(obj) = merged_settings.as_object_mut() {
++                        obj.insert("nav_label".to_owned(), Value::String(label));
++                    }
++                }
++            }
++            return Some(VirtualKeySpec {
++                action_uuid: PAGE_NAV_UUID.to_owned(),
++                settings: merged_settings,
++            });
++        }
++    }
++
++    let mut nav_settings = serde_json::json!({
++        "nav_kind": "tab",
++        "nav_page": target_idx + 1,
++        "see_through": true,
++    });
++    if let Some(label) = custom_label {
++        if !label.eq_ignore_ascii_case(&page_names[target_idx]) {
++            nav_settings["nav_label"] = Value::String(label);
++        }
++    }
++    stamp_page_metadata(&mut nav_settings, profile, page_idx);
++    Some(VirtualKeySpec {
++        action_uuid: PAGE_NAV_UUID.to_owned(),
++        settings: nav_settings,
++    })
++}
++
++fn parse_opendeck_page_json(
++    doc: &Value,
++    profile: &str,
++    page_idx: usize,
++    page_names: &[String],
++    bundled_page: &HashMap<(SlotKind, u32, u32), VirtualKeySpec>,
++) -> Option<HashMap<(SlotKind, u32, u32), VirtualKeySpec>> {
++    let keys = doc.get("keys").and_then(Value::as_array)?;
++    let geom = deck_geometry(profile);
++    let max_keys = usize::try_from(geom.cols * geom.rows).ok()?;
++    let mut page_map = HashMap::new();
++
++    for (pos, entry) in keys.iter().take(max_keys).enumerate() {
++        if entry.is_null() {
++            continue;
++        }
++        let Some(action_uuid) = entry
++            .get("action")
++            .and_then(|a| a.get("uuid"))
++            .and_then(Value::as_str)
++            .filter(|u| !u.is_empty())
++        else {
++            continue;
++        };
++        let col = (pos as u32) % geom.cols;
++        let row = (pos as u32) / geom.cols;
++        let mut settings = entry
++            .get("settings")
++            .cloned()
++            .unwrap_or_else(|| Value::Object(Map::new()));
++
++        if action_uuid == STARTERPACK_SWITCH_UUID {
++            if let Some(nav_spec) = map_starterpack_switch_to_page_nav(
++                entry,
++                &settings,
++                bundled_page.get(&(SlotKind::Keypad, col, row)),
++                profile,
++                page_idx,
++                page_names,
++            ) {
++                page_map.insert((SlotKind::Keypad, col, row), nav_spec);
++            }
++            continue;
++        }
++
++        if action_uuid == AUTO_SLOT_UUID || !action_uuid.starts_with(crate::keys::ACTION_PREFIX) {
++            continue;
++        }
++        stamp_page_metadata(&mut settings, profile, page_idx);
++        page_map.insert(
++            (SlotKind::Keypad, col, row),
++            VirtualKeySpec {
++                action_uuid: action_uuid.to_owned(),
++                settings,
++            },
++        );
++    }
++
++    if let Some(sliders) = doc.get("sliders").and_then(Value::as_array) {
++        for (idx, entry) in sliders.iter().enumerate() {
++            let Some(&(col, row)) = geom.dial_positions.get(idx) else {
++                break;
++            };
++            if entry.is_null() {
++                continue;
++            }
++            let Some(action_uuid) = entry
++                .get("action")
++                .and_then(|a| a.get("uuid"))
++                .and_then(Value::as_str)
++                .filter(|u| !u.is_empty())
++            else {
++                continue;
++            };
++            if action_uuid == AUTO_SLOT_UUID || !action_uuid.starts_with(crate::keys::ACTION_PREFIX)
++            {
++                continue;
++            }
++            let mut settings = entry
++                .get("settings")
++                .cloned()
++                .unwrap_or_else(|| Value::Object(Map::new()));
++            stamp_page_metadata(&mut settings, profile, page_idx);
++            page_map.insert(
++                (SlotKind::Encoder, col, row),
++                VirtualKeySpec {
++                    action_uuid: action_uuid.to_owned(),
++                    settings,
++                },
++            );
++        }
++    }
++
++    Some(page_map)
++}
++
++fn merge_opendeck_user_pages(
++    bundled: &VirtualProfile,
++    profile: &str,
++    group_dir: &Path,
++) -> VirtualProfile {
++    let mut pages = bundled.pages.clone();
++    for (page_idx, page_name) in bundled.page_names.iter().enumerate() {
++        let Some(stem) = safe_page_stem(page_name) else {
++            continue;
++        };
++        let path = group_dir.join(format!("{stem}.json"));
++        let Some(doc) = read_confined_json(&path, group_dir) else {
++            continue;
++        };
++        let Some(bundled_page) = bundled.pages.get(page_idx) else {
++            continue;
++        };
++        if let Some(parsed) = parse_opendeck_page_json(
++            &doc,
++            profile,
++            page_idx,
++            &bundled.page_names,
++            bundled_page,
++        ) {
++            pages[page_idx] = parsed;
++        }
++    }
++    VirtualProfile {
++        page_names: bundled.page_names.clone(),
++        pages,
 +    }
 +}
 +
@@ -772,6 +1267,311 @@ index 0000000..cc447be
 +        assert!(!is_safe_profile_name("foo\\bar"));
 +        assert!(!is_safe_profile_name("StarDeck..MK2"));
 +        assert!(!is_safe_profile_name("StarDeck\0MK2"));
++    }
++
++    #[test]
++    fn safe_device_id_rejects_traversal() {
++        assert!(is_safe_device_id("sd-DL30K1A71297"));
++        assert!(is_safe_device_id("elgato_001:abc"));
++        assert!(!is_safe_device_id(""));
++        assert!(!is_safe_device_id(".."));
++        assert!(!is_safe_device_id("../escape"));
++        assert!(!is_safe_device_id(".hidden"));
++        assert!(!is_safe_device_id("a/b"));
++        assert!(!is_safe_device_id("a\\b"));
++    }
++
++    #[test]
++    fn user_edited_opendeck_pages_override_auto_slots_and_reload_live() {
++        let tmp = std::env::temp_dir().join(format!(
++            "sc_stardeck_virtual_overlay_test_{}",
++            std::process::id()
++        ));
++        let _ = fs::remove_dir_all(&tmp);
++        let group_dir = tmp.join("sd-TEST1").join(OPENDECK_PROFILE_GROUP);
++        fs::create_dir_all(&group_dir).expect("create temp group dir");
++
++        let mut deck = VirtualDeck::default();
++        deck.opendeck_profiles_root = Some(tmp.clone());
++
++        // Bundled StarDeck Plus (4x2 + 4 dials) with 2 pages: Flight & On Foot
++        let mut flight_bundled = HashMap::new();
++        flight_bundled.insert(
++            (SlotKind::Keypad, 0, 0),
++            VirtualKeySpec {
++                action_uuid: "com.cloudimperiumgames.stardeck.boost".into(),
++                settings: serde_json::json!({}),
++            },
++        );
++        flight_bundled.insert(
++            (SlotKind::Keypad, 3, 1),
++            VirtualKeySpec {
++                action_uuid: PAGE_NAV_UUID.into(),
++                settings: serde_json::json!({"nav_kind": "tab", "nav_page": 2, "nav_also": "3"}),
++            },
++        );
++        flight_bundled.insert(
++            (SlotKind::Encoder, 0, 0),
++            VirtualKeySpec {
++                action_uuid: "com.cloudimperiumgames.stardeck.encoder-instruments".into(),
++                settings: serde_json::json!({"fd_start": "alt"}),
++            },
++        );
++        let mut onfoot_bundled = HashMap::new();
++        onfoot_bundled.insert(
++            (SlotKind::Keypad, 0, 0),
++            VirtualKeySpec {
++                action_uuid: "com.cloudimperiumgames.stardeck.pilot".into(),
++                settings: serde_json::json!({}),
++            },
++        );
++        deck.profiles.insert(
++            "StarDeck Plus".into(),
++            Some(VirtualProfile {
++                page_names: vec!["Flight".into(), "On Foot".into()],
++                pages: vec![flight_bundled, onfoot_bundled],
++            }),
++        );
++
++        // User edits Flight.json:
++        // - slot (0,0) changed to custom Gauge ("altitude")
++        // - slot (1,0) cleared to null
++        // - slot (2,0) added a moved Switch Profile button targeting On Foot with custom label "EVA"
++        // - slot (3,1) kept Switch Profile targeting On Foot at original position (preserves nav_also)
++        // - slider 0 changed to encoder-ship
++        let flight_json = serde_json::json!({
++            "keys": [
++                {
++                    "action": { "uuid": "com.cloudimperiumgames.stardeck.gauge" },
++                    "settings": { "field_id": "altitude" },
++                    "states": [{ "text": "" }]
++                },
++                null,
++                {
++                    "action": { "uuid": STARTERPACK_SWITCH_UUID },
++                    "settings": { "profile": "SC-RiceyStreamDeck/On Foot" },
++                    "states": [{ "text": "EVA" }]
++                },
++                null,
++                null,
++                null,
++                null,
++                {
++                    "action": { "uuid": STARTERPACK_SWITCH_UUID },
++                    "settings": { "profile": "SC-RiceyStreamDeck/On Foot" },
++                    "states": [{ "text": "ON FOOT" }]
++                }
++            ],
++            "sliders": [
++                {
++                    "action": { "uuid": "com.cloudimperiumgames.stardeck.encoder-ship" },
++                    "settings": { "mode": "power" },
++                    "states": [{ "text": "" }]
++                },
++                null,
++                null,
++                null
++            ]
++        });
++        let flight_path = group_dir.join("Flight.json");
++        fs::write(&flight_path, serde_json::to_vec_pretty(&flight_json).unwrap()).unwrap();
++
++        // Bind Auto slots on Flight (page 0)
++        let s0 = deck
++            .bind(
++                "Keypad.0.0",
++                "sd-TEST1",
++                false,
++                Some((0, 0)),
++                &serde_json::json!({"slot_col": 0, "slot_row": 0, "slot_profile": "StarDeck Plus"}),
++            )
++            .expect("edited key 0,0 loaded");
++        assert_eq!(s0.action_uuid, "com.cloudimperiumgames.stardeck.gauge");
++        assert_eq!(s0.settings["field_id"], "altitude");
++        assert_eq!(s0.settings[SD_PROFILE], "StarDeck Plus");
++        assert_eq!(s0.settings[SD_PAGE], 0);
++
++        let s2 = deck
++            .bind(
++                "Keypad.2.0",
++                "sd-TEST1",
++                false,
++                Some((2, 0)),
++                &serde_json::json!({"slot_col": 2, "slot_row": 0, "slot_profile": "StarDeck Plus"}),
++            )
++            .expect("moved Switch Profile mapped to page-nav");
++        assert_eq!(s2.action_uuid, PAGE_NAV_UUID);
++        assert_eq!(s2.settings["nav_page"], 2);
++        assert_eq!(s2.settings["nav_label"], "EVA");
++
++        let s7 = deck
++            .bind(
++                "Keypad.7.0",
++                "sd-TEST1",
++                false,
++                Some((3, 1)),
++                &serde_json::json!({"slot_col": 3, "slot_row": 1, "slot_profile": "StarDeck Plus"}),
++            )
++            .expect("original Switch Profile kept bundled nav_also");
++        assert_eq!(s7.action_uuid, PAGE_NAV_UUID);
++        assert_eq!(s7.settings["nav_also"], "3");
++
++        let d0 = deck
++            .bind(
++                "Encoder.0.0",
++                "sd-TEST1",
++                true,
++                Some((0, 0)),
++                &serde_json::json!({"slot_controller": "Encoder", "slot_col": 0, "slot_row": 0, "slot_profile": "StarDeck Plus"}),
++            )
++            .expect("edited dial 0 loaded");
++        assert_eq!(d0.action_uuid, "com.cloudimperiumgames.stardeck.encoder-ship");
++
++        // On Foot.json does NOT exist on disk -> cleanly falls back to bundled On Foot page!
++        let updates = deck.switch_page("sd-TEST1", "StarDeck Plus", 1, Some("On Foot"));
++        let k0 = updates
++            .iter()
++            .find(|(ctx, _, _, _)| ctx == "Keypad.0.0")
++            .and_then(|(_, _, spec, _)| spec.as_ref())
++            .expect("On Foot fallback slot 0,0");
++        assert_eq!(k0.action_uuid, "com.cloudimperiumgames.stardeck.pilot");
++
++        // Now edit Flight.json again (change size/content so fingerprint changes) and switch back:
++        let flight_json_v2 = serde_json::json!({
++            "keys": [
++                {
++                    "action": { "uuid": "com.cloudimperiumgames.stardeck.trigger" },
++                    "settings": { "action_id": "v_ifcs_toggle_vector_decoupling", "label": "DECOUPLED" },
++                    "states": [{ "text": "" }]
++                }
++            ],
++            "sliders": []
++        });
++        fs::write(&flight_path, serde_json::to_vec_pretty(&flight_json_v2).unwrap()).unwrap();
++
++        let updates2 = deck.switch_page("sd-TEST1", "StarDeck Plus", 0, Some("Flight"));
++        let k0_v2 = updates2
++            .iter()
++            .find(|(ctx, _, _, _)| ctx == "Keypad.0.0")
++            .and_then(|(_, _, spec, _)| spec.as_ref())
++            .expect("reloaded edited Flight key 0,0");
++        assert_eq!(k0_v2.action_uuid, "com.cloudimperiumgames.stardeck.trigger");
++        assert_eq!(k0_v2.settings["action_id"], "v_ifcs_toggle_vector_decoupling");
++
++        let _ = fs::remove_dir_all(&tmp);
++    }
++
++    #[test]
++    fn opendeck_overlay_handles_malformed_json_symlinks_and_rebind_reload() {
++        let tmp = std::env::temp_dir().join(format!(
++            "sc_stardeck_virtual_edge_test_{}",
++            std::process::id()
++        ));
++        let _ = fs::remove_dir_all(&tmp);
++        let group_dir = tmp.join("sd-EDGE").join(OPENDECK_PROFILE_GROUP);
++        fs::create_dir_all(&group_dir).expect("create temp group dir");
++
++        let mut deck = VirtualDeck::default();
++        deck.opendeck_profiles_root = Some(tmp.clone());
++
++        let mut flight_bundled = HashMap::new();
++        flight_bundled.insert(
++            (SlotKind::Keypad, 0, 0),
++            VirtualKeySpec {
++                action_uuid: "com.cloudimperiumgames.stardeck.boost".into(),
++                settings: serde_json::json!({}),
++            },
++        );
++        deck.profiles.insert(
++            "StarDeck MK2".into(),
++            Some(VirtualProfile {
++                page_names: vec!["Flight".into(), "Ship".into()],
++                pages: vec![flight_bundled, HashMap::new()],
++            }),
++        );
++
++        let flight_path = group_dir.join("Flight.json");
++        // 1. Malformed JSON falls back cleanly to bundled page
++        fs::write(&flight_path, b"{not valid json").unwrap();
++        let spec = deck
++            .bind(
++                "Keypad.0.0",
++                "sd-EDGE",
++                false,
++                Some((0, 0)),
++                &serde_json::json!({"slot_col": 0, "slot_row": 0, "slot_profile": "StarDeck MK2"}),
++            )
++            .expect("bundled fallback on malformed JSON");
++        assert_eq!(spec.action_uuid, "com.cloudimperiumgames.stardeck.boost");
++
++        // Leave Auto (unbind all slots)
++        deck.unbind("Keypad.0.0");
++
++        // 2. Symlink escaping group_dir is rejected and falls back to bundled page
++        let outside = tmp.join("outside.json");
++        fs::write(
++            &outside,
++            serde_json::to_vec(&serde_json::json!({
++                "keys": [{ "action": { "uuid": "com.cloudimperiumgames.stardeck.gauge" }, "settings": {} }]
++            }))
++            .unwrap(),
++        )
++        .unwrap();
++        let _ = fs::remove_file(&flight_path);
++        #[cfg(unix)]
++        std::os::unix::fs::symlink(&outside, &flight_path).unwrap();
++        #[cfg(unix)]
++        {
++            let spec_sym = deck
++                .bind(
++                    "Keypad.0.0",
++                    "sd-EDGE",
++                    false,
++                    Some((0, 0)),
++                    &serde_json::json!({"slot_col": 0, "slot_row": 0, "slot_profile": "StarDeck MK2"}),
++                )
++                .expect("bundled fallback on symlink escape");
++            assert_eq!(spec_sym.action_uuid, "com.cloudimperiumgames.stardeck.boost");
++            deck.unbind("Keypad.0.0");
++            let _ = fs::remove_file(&flight_path);
++        }
++
++        // 3. Valid edit with an unrelated Switch Profile ("OBS/Main") ignores the unrelated switch
++        // and picks up the new StarDeck key immediately on returning to Auto (re-bind)
++        fs::write(
++            &flight_path,
++            serde_json::to_vec(&serde_json::json!({
++                "keys": [
++                    { "action": { "uuid": STARTERPACK_SWITCH_UUID }, "settings": { "profile": "OBS/Main" } },
++                    { "action": { "uuid": "com.cloudimperiumgames.stardeck.annunciator" }, "settings": { "kind": "hit" } }
++                ]
++            }))
++            .unwrap(),
++        )
++        .unwrap();
++
++        let s0 = deck.bind(
++            "Keypad.0.0",
++            "sd-EDGE",
++            false,
++            Some((0, 0)),
++            &serde_json::json!({"slot_col": 0, "slot_row": 0, "slot_profile": "StarDeck MK2"}),
++        );
++        assert!(s0.is_none(), "unrelated Switch Profile must not map to StarDeck page-nav");
++
++        let s1 = deck
++            .bind(
++                "Keypad.1.0",
++                "sd-EDGE",
++                false,
++                Some((1, 0)),
++                &serde_json::json!({"slot_col": 1, "slot_row": 0, "slot_profile": "StarDeck MK2"}),
++            )
++            .expect("newly edited slot 1,0 loaded immediately on re-bind");
++        assert_eq!(s1.action_uuid, "com.cloudimperiumgames.stardeck.annunciator");
++        assert_eq!(s1.settings["kind"], "hit");
++
++        let _ = fs::remove_dir_all(&tmp);
 +    }
 +
 +    #[test]

@@ -93,8 +93,8 @@ cd sc-RiceyStreamDeck
    ```
    *(You can also import `dist/SC-RiceyStreamDeck.streamDeckPlugin` directly in OpenDeck's plugin manager.)*
 3. **Restart OpenDeck** and select a profile from the dropdown:
-   - **`SC-RiceyStreamDeck/Auto`** *(recommended)* — dynamic `Auto Page Slot` keys (and dials on `+` / `+ XL` / `Galleon`) that **automatically switch** pages based on live Star Citizen telemetry (**Flight, Ship, Ship Weapons, Ship IFCS, On Foot, Social, Mining, Salvage, Scanning** depending on your deck model) and also switch manually via Page Nav keys. Click any key in OpenDeck to open Global Plugin Settings (passphrase, demo mode, auto-switch rules, themes).
-   - **`SC-RiceyStreamDeck/Flight`** *(plus your model's other pages)* — individually editable static profiles where every button and dial is a standalone action configurable in OpenDeck's Property Inspector, using OpenDeck's built-in Starter Pack **Switch Profile** buttons. *(Note: automatic context switching only runs on `SC-RiceyStreamDeck/Auto`.)*
+   - **`SC-RiceyStreamDeck/Auto`** *(recommended)* — dynamic `Auto Page Slot` keys (and dials on `+` / `+ XL` / `Galleon`) that **automatically switch** pages based on live Star Citizen telemetry (**Flight, Ship, Ship Weapons, Ship IFCS, On Foot, Social, Mining, Salvage, Scanning** depending on your deck model) and also switch manually via Page Nav keys. Click any key in OpenDeck to open Global Plugin Settings (passphrase, demo mode, auto-switch rules, themes). **Automatically loads any edits you make to your individual `SC-RiceyStreamDeck/<Page>` profiles** (see [Customizing your pages](#customizing-your-pages) below).
+   - **`SC-RiceyStreamDeck/Flight`** *(plus your model's other pages)* — individually editable page layouts where every button and dial is a standalone action configurable in OpenDeck's Property Inspector, using OpenDeck's built-in Starter Pack **Switch Profile** buttons. You can either use these pages manually or edit them as the source layouts for **`SC-RiceyStreamDeck/Auto`**.
 
 #### Option B: StreamController 1.5+ (Flatpak or native)
 
@@ -116,14 +116,46 @@ cd sc-RiceyStreamDeck
 
 All gauges, bars, annunciators, flight instruments, and encoder strips will animate immediately. Turn Demo Mode back **Off** before flying live.
 
+### Customizing your pages
+
+#### In OpenDeck (with automatic page switching!)
+
+You can freely customize every page used by **`SC-RiceyStreamDeck/Auto`** directly in OpenDeck's editor — no JSON editing or OpenDeck restart required:
+
+1. In OpenDeck's profile dropdown, switch from **`SC-RiceyStreamDeck/Auto`** to the page you want to customize (for example **`SC-RiceyStreamDeck/Flight`**, **`Ship`**, **`On Foot`**, **`Mining`**, **`Salvage`**, **`Scanning`**, or **`Social`**).
+2. Edit the page however you like:
+   - **Move, delete, or add** any StarDeck key or dial (Gauges, Toggles, Triggers, Annunciators, Flight Instruments, Encoders, custom keyboard shortcuts, etc.).
+   - **Change key settings** in the Property Inspector (colours, gauge fields, labels, hold-to-confirm, shortcuts).
+   - **Move, relabel, or add page navigation buttons** using either OpenDeck Starter Pack **Switch Profile** (pointing to `SC-RiceyStreamDeck/<PageName>`) or StarDeck's own **Page Nav** action — both work seamlessly for manual switching inside `Auto`.
+3. Switch the profile dropdown back to **`SC-RiceyStreamDeck/Auto`**.
+   - `Auto` detects your saved page files immediately and hot-swaps your customized layouts whenever Star Citizen switches context or you tap a page tab.
+   - Any page file you haven't modified (or delete) falls back cleanly to the built-in default layout.
+
+**Want a non-StarDeck button (like Discord Mute, OBS Record, or a Media key) while using `Auto`?**
+- Because OpenDeck's `Auto Page Slot` keys belong to the StarDeck plugin, per-page hot-swapping applies to StarDeck actions and page-navigation buttons.
+- To keep a third-party plugin button visible alongside `Auto`, replace one **`Auto Page Slot`** directly on the **`SC-RiceyStreamDeck/Auto`** profile with your Discord/OBS/system button — it will stay **pinned** in that spot across every auto-switched page!
+
+#### In StreamController
+
+StreamController switches directly between your saved `SC-RiceyStreamDeck - <Page>` pages, so any buttons, dials, or third-party actions you edit on any page take effect immediately.
+
+#### Preserving edits when updating
+
+Running `./opendeck/install.sh` or `./streamcontroller/install.sh` after a `git pull` **preserves all of your customized pages/profiles by default** (only installing the updated binary/plugin and any newly added pages). If you ever want to wipe your customizations and restore the factory layouts, pass `--reset-profiles` (OpenDeck) or `--reset-pages` (StreamController):
+
+```bash
+./opendeck/install.sh --reset-profiles
+./streamcontroller/install.sh --reset-pages
+```
+
 ### Updating later
 
 ```bash
 cd sc-RiceyStreamDeck
 git pull
 ./build.sh --repatch
-./opendeck/install.sh          # if using OpenDeck
-./streamcontroller/install.sh  # if using StreamController
+./opendeck/install.sh          # preserves edited profiles (add --reset-profiles to restore defaults)
+./streamcontroller/install.sh  # preserves edited pages (add --reset-pages to restore defaults)
 ```
 
 Useful `./build.sh` flags:
@@ -162,7 +194,7 @@ Four small patches are applied automatically by `./build.sh` on top of `cig-oss/
 - **`0001-linux-wine-passphrase-discovery.patch`** (`crates/sc-streamdeck/src/game_install.rs`): `attributes.xml` lookup checks `SC_GAME_DIR` (optional setting) and common Wine/LUG/Lutris prefixes under `$HOME` (`~/Games/star-citizen/...`, `~/Games/StarCitizen/...`, `~/Games/rsi-launcher/...`, `~/.wine/...`), sorted by most recently modified profile.
 - **`0002-linux-uinput-shortcuts.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/press.rs`): implements Linux keyboard shortcut injection via a persistent `/dev/uinput` virtual keyboard for custom shortcut keys (e.g. Health key medpen shortcut).
 - **`0003-mk2-72px-legibility-tuning.patch`** (`crates/sc-streamdeck/src/{keys,render}/...`, `xtask/src/art/action.rs`): boosts condensed font sizing, small-label stroke weight, and glyph padding for crisp readability on 72×72 LCD keys.
-- **`0004-opendeck-virtual-page-switching.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/lib.rs`, `src/deck.rs`, `src/profiles.rs`, `src/virtual_deck.rs`): adds the `Auto Page Slot` (`com.cloudimperiumgames.stardeck.auto-slot`) dynamic multi-page multiplexer (supporting both Keypad and Encoder slots across all 9 Stream Deck models, resolving cross-profile switches by page name, and validating profile names/ZIP entry sizes) so OpenDeck gets full automatic context-aware + manual page switching.
+- **`0004-opendeck-virtual-page-switching.patch`** (`crates/sc-streamdeck/Cargo.toml`, `src/lib.rs`, `src/deck.rs`, `src/profiles.rs`, `src/virtual_deck.rs`): adds the `Auto Page Slot` (`com.cloudimperiumgames.stardeck.auto-slot`) dynamic multi-page multiplexer (supporting both Keypad and Encoder slots across all 9 Stream Deck models, live-reloading user-edited OpenDeck page JSONs from `<opendeck-config>/profiles/<device>/SC-RiceyStreamDeck/`, mapping Starter Pack `Switch Profile` buttons back to `page-nav`, resolving cross-profile switches by page name, and validating profile/device names and file bounds) so OpenDeck gets full automatic context-aware + manual page switching with user-editable pages.
 
 ## Pairing with SC-RiceyHUB (Optional)
 
